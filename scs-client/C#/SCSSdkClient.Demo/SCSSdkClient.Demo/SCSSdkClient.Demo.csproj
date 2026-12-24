@@ -44,6 +44,8 @@
     <Reference Include="System" />
     <Reference Include="System.Core" />
     <Reference Include="System.Web" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
     <Reference Include="System.Xml.Linq" />
     <Reference Include="System.Data.DataSetExtensions" />
     <Reference Include="Microsoft.CSharp" />
@@ -69,6 +71,7 @@
     <Compile Include="JournalDatabase.cs" />
     <Compile Include="TripJournal.cs" />
     <Compile Include="MapManager.cs" />
+    <Compile Include="NavDiagnosticLogger.cs" />
     <Compile Include="RoadRouter.cs" />
     <Compile Include="ServerSettingsForm.cs" />
     <Compile Include="TelemetryWebSocketServer.cs" />

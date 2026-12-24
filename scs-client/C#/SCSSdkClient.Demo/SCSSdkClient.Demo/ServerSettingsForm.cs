@@ -9,16 +9,18 @@ namespace SCSSdkClient.Demo {
     internal sealed class ServerSettingsForm : Form {
         private readonly DashboardSettings _settings;
         private readonly MapManager _maps;
+        private readonly NavDiagnosticLogger _navLogger;
         private readonly FlowLayoutPanel _content;
         private ProgressBar _mapProgress;
         private Label _mapJobLabel;
         private Button _cancelMapBtn;
 
-        public ServerSettingsForm(DashboardSettings settings, bool serverRunning, MapManager maps = null) {
+        public ServerSettingsForm(DashboardSettings settings, bool serverRunning, MapManager maps = null, NavDiagnosticLogger navLogger = null) {
             _settings = settings;
             _maps = maps;
+            _navLogger = navLogger;
             Text = "서버 설정";
-            ClientSize = new Size(650, 540);
+            ClientSize = new Size(650, 640);
             MinimumSize = new Size(670, 560);
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Color.FromArgb(22, 27, 34);
@@ -55,6 +57,50 @@ namespace SCSSdkClient.Demo {
                 _maps.StatusChanged += handler;
                 FormClosed += (s, a) => _maps.StatusChanged -= handler;
                 RefreshMapJob();
+            }
+
+            if (_navLogger != null) {
+                AddLabel("──────────────── 내비게이션 진단 로그 ────────────────");
+                var logCheck = new CheckBox {
+                    Text = "내비게이션 자동 진단 로깅 사용 (기본 켜짐)",
+                    AutoSize = true,
+                    Checked = _settings.NavDiagnosticLoggingEnabled
+                };
+                var logStatus = AddLabel("");
+                var logRow = new FlowLayoutPanel { AutoSize = true };
+                var openFolderBtn = new Button { Text = "로그 폴더 열기", AutoSize = true };
+                var exportZipBtn = new Button { Text = "진단 로그 ZIP 내보내기", AutoSize = true };
+                logRow.Controls.AddRange(new Control[] { openFolderBtn, exportZipBtn });
+                _content.Controls.Add(logCheck);
+                _content.Controls.Add(logRow);
+
+                void RefreshLogStatus() {
+                    var st = JObject.FromObject(_navLogger.GetStatus());
+                    int count = st["fileCount"]?.Value<int>() ?? 0;
+                    double mb = (st["totalBytes"]?.Value<long>() ?? 0) / (1024.0 * 1024.0);
+                    int days = st["retentionDays"]?.Value<int>() ?? 14;
+                    double maxMb = (st["maxTotalBytes"]?.Value<long>() ?? (100L * 1024 * 1024)) / (1024.0 * 1024.0);
+                    logStatus.Text = $"경로 · {_navLogger.LogsRoot}\n저장 파일 {count}개 · {mb:F2} MB (최근 {days}일 / 최대 {maxMb:F0} MB 제한)";
+                }
+
+                logCheck.CheckedChanged += (s, a) => Run(() => {
+                    _settings.NavDiagnosticLoggingEnabled = logCheck.Checked;
+                    _settings.Save();
+                    _navLogger.Enabled = logCheck.Checked;
+                    RefreshLogStatus();
+                });
+                openFolderBtn.Click += (s, a) => Run(() => _navLogger.OpenLogsFolder());
+                exportZipBtn.Click += (s, a) => Run(() => {
+                    using (var sfd = new SaveFileDialog {
+                        Filter = "ZIP 압축 파일 (*.zip)|*.zip",
+                        FileName = $"nav-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.zip"
+                    }) {
+                        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+                        _navLogger.ExportZipToFile(sfd.FileName, new { maps = _maps?.GetStatus() });
+                        MessageBox.Show(this, "진단 로그 ZIP을 저장했습니다.\n" + sfd.FileName, "내비게이션 진단 로그", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                });
+                RefreshLogStatus();
             }
         }
 

@@ -16,7 +16,8 @@
 | NAV 4 | `RoadGraphExtractor.cs` (`.ppd` `navi_node` 188B/96B + `Origin` 노드 회전 + 일방통행 차로 + 페리/열차 연결), `RoadRouter.cs` (A* 최단거리/고속도로 우선, 다중 경유지, 방향 안내), ETS2 `1.62.4.2` 9개 도시 쌍 실측 통과, 게임 GPS vs 자체 경로 구분 표시 | **PASS** | `5624ebce`, `d517f6c0` |
 | NAV 5 | `overlay/nav-guidance.js` (실시간 경로 매칭, 남은 경로 절단, 75m/3초 이탈 감지 + 5초 쿨다운 자동 재탐색, 실제 분기 안내, 경유지/도착 감지), 독립 위젯 3종(`nav-turn`, `nav-eta`, `nav-route`) | **PASS** (자동화 단위·Chromium 검증 완료; 실주행 미검증) | `d517f6c0` |
 | NAV 6~7 | 차선 안내, 음성 방향 안내, 게임 내부 GPS 경로 동기화, 지도 MOD/DLC 호환성 확대 기술 조사 | **조사 완료 (미구현)** | 문서 커밋 |
-| 통합 검증·문서 | `nav-unit.cjs`, `dashboard-smoke.ps1`, `dashboard-browser.cjs`, 최종 `build_release.bat` 및 문서 반영 | **PASS** | 문서 커밋 |
+| 축척·안정화·진단 로그·재현 | ETS2 `1:19`/영국 `1:15`/ATS `1:20` 축척 반영 거리·ETA, 프리팹 통합·접선 기반 교차로/진출입 안내, 신뢰 데이터 전용 차선 안내, 역방향/일시정지 대응 이탈·재탐색, 줌/추적 안정화, WebSocket 지수 백오프·재연결 경로 보존, `NavDiagnosticLogger`(비동기 1초/즉시, 14일/100MB, ZIP, 기본 ON), `nav-replay.js` 오프라인 재현 | **PASS** (자동화 단위·실데이터·스모크·Chromium 검증 완료; 실주행 미검증) | 최신 커밋 |
+| 통합 검증·문서 | `nav-unit.cjs`, `dashboard-smoke.ps1`, `dashboard-browser.cjs`, `build_fast.bat` 증분 빌드 및 문서 반영 | **PASS** | 최신 커밋 |
 
 ---
 
@@ -77,7 +78,7 @@
 - 생성 실패 또는 취소 시 `staging-<guid>`만 정리하고 기존 `current\`를 유지합니다.
 - `POST /api/maps/generate`, `/api/maps/cancel`, `/api/maps/restore` 제어 API는 **루프백(`127.0.0.1`/`localhost`) 전용 + Origin 검증**으로 보호됩니다.
 - 생성 지도가 없으면 내장 지도(`overlay/map/maps/{game}/`)로 자동 폴백하며, 내장 지도에 없는 회사·시설 POI 및 도로 그래프는 임의로 생성하지 않습니다.
-- **축척 참고**: 도로 그래프의 거리는 ETS2/ATS 월드 좌표계(미터, ETS2 유럽 대륙 약 1:19 축척 적용 전) 기준이며, 페리 연결 거리는 `def/ferry/connection/` 메타데이터를 반영합니다. 따라서 게임 SDK GPS의 축척 환산 거리와 수치가 다를 수 있으며 UI에서 **`게임 GPS`**와 **`자체 경로`**를 명확히 구분해 표시합니다.
+- **축척 반영**: `RoadRouter.cs`는 ETS2 유럽 대륙 `1:19`, 영국 영역(`x < -31000 && z < -6200`) `1:15`, ATS `1:20`(또는 `road-graph.json`의 선택적 `mapScale` 재정의)을 반영해 도로·프리팹 거리를 게임 스케일로 환산합니다. 페리·열차 연결은 `def/ferry/connection/`의 게임 스케일 거리·시간을 중복 환산 없이 그대로 사용합니다. 폴리라인 각 정점은 `[x, z, flag, cumScaledDistM, cumScaledTimeSec, cumRealTimeSec]`를 포함하며, UI에서 **`게임 GPS`**와 **`자체 경로`**(게임 시간 및 실주행 예상 시간 병기)를 명확히 구분해 표시합니다.
 
 ---
 
@@ -103,14 +104,12 @@
   - 트럭의 정확한 차로 점유 판정에는 SDK가 차로 번호를 제공하지 않아 위치/방향 추정 오차가 큼(고속도로 분기점·다중 램프에서 오안내 위험).
 - **권장 접근**: 분기 프리팹의 `input_lines` → 목표 `output_lines` 매핑 기반 **참고용 차로 하이라이트**만 실험적으로 검토하고, 절대적 주행 지시로 단정하지 않음.
 
-### 6.2 음성 방향 안내 (Voice Guidance)
-- **기술 가능성**: **높음 (브라우저 기반 오프라인 가능)**.
-  - Web Speech API(`window.speechSynthesis`)를 사용하면 별도 서버·네트워크 없이 로컬 OS TTS 음성으로 한국어/영어 안내 가능.
-  - 거리 단계별 발화 규칙 예: 500 m(사전 예고) → 120 m(직전 안내) → 통과/이탈/재탐색/도착.
-- **제약 / 주의점**:
-  - Windows Chrome/Edge, Android Chrome, iOS Safari 간 한국어 음성 설치 여부·자동 재생 정책(최초 사용자 클릭 제스처 필요)이 다름.
-  - 모바일 절전/백그라운드 탭에서 발화가 지연되거나 중단될 수 있음.
-- **권장 접근**: 설정 토글(기본 OFF) + 음성 미지원 시 짧은 비프음(Web Audio API) 또는 사전 녹음 오디오 폴백.
+### 6.2 음성 방향 안내 (Voice Guidance) — 정책 확정
+- **현재 정책**: **ETS2/ATS 자체 음성 안내 및 음성 MOD 사용을 우선**하며, 별도 TTS 엔진(Web Speech API 등)은 신규 구현하지 않습니다. (기존 저장소에 자체 TTS 코드는 존재하지 않습니다.)
+
+### 6.3 차선 안내 (Lane Guidance) — 신뢰 데이터 전용 원칙
+- `validateLaneGuidance(maneuver)`가 `maneuver.lanes.reliable === true`, 정수 차로 수 `2..8`, 유효하고 전체 차로가 아닌 권장 차로 인덱스 배열을 검증한 경우에만 `#nav-lane-strip`을 표시합니다.
+- 현재 `RoadGraphExtractor`의 기본 `.ppd` 데이터는 차로별 허용 회전 화살표 메타데이터를 확정 제공하지 않으므로 기본적으로 차선 안내 스트립을 숨깁니다(`hidden`). 임의 추측 기반 차선 표시는 수행하지 않습니다.
 
 ### 6.3 게임 내부 GPS 경로 동기화
 - **기술 가능성**: **비침습 공식 SDK 기준 불가**.
@@ -163,19 +162,63 @@
 
 ---
 
-## 8. 실제 게임에서 사용자가 확인할 항목
+## 8. 내비게이션 자동 진단 로깅 및 오프라인 재현
 
-1. `release\ETS2_Telemetry_Server.exe` 실행 후 **서버 설정 → 지도 관리**에서 ETS2 `1.62.4.2` 생성 지도 상태(도시 78 / 회사 483 / 시설 2,494)가 정상 표시되는지 확인.
-2. ETS2 실제 주행 중 **생성된 지도 타일 위 트럭 위치·방향·도로 정렬**이 게임 내 미니맵과 일치하는지 확인.
-3. 화물 수주 시 **현재 화물 목적지 자동 매칭**이 실제 목적지 회사 마당 좌표와 일치하는지 확인.
-4. 주행 중 **자체 경로 안내**를 켜고 회전 교차로 방향(좌/우회전, 분기점), 75m 이탈 후 자동 재탐색, 목적지 도착 알림을 실제 도로에서 확인.
-5. **Calais ↔ Dover / 항구 페리** 이용 시 페리·열차 점선 경로와 실제 이동이 일치하는지 확인.
-6. 확장 맵 DLC가 설치된 ETS2 및 **ATS** 설치 환경에서 지도 생성, POI 검색, 도로 그래프 연결률을 확인.
-7. 모바일 LAN 접속 시 독립 위젯(`nav-turn`, `nav-eta`, `nav-route`)의 터치 배치 및 비루프백 지도 생성/복구 차단을 확인.
+- **저장 경로**: `%LOCALAPPDATA%\ETSTelemetryDashboard\logs\navigation\<YYYY-MM-DD>\session_<yyyyMMdd_HHmmss>_<6hex>.jsonl`
+- **비동기 기록**: `NavDiagnosticLogger`가 `BlockingCollection<LogCommand>`(2048 슬롯) + 백그라운드 단일 스레드 작성자로 파일 기록을 수행해 텔레메트리·UI 스레드를 차단하지 않습니다 (`FileShare.ReadWrite`, UTF-8 무 BOM).
+- **기록 항목**:
+  - `drive` (기본 **1초 간격**, 게임/일시정지 상태 변경 시 즉시): `x`, `y`, `z`, `heading`, `speedKph`, `speedLimitKph`, `localScale`, `paused`, `gpsDistanceM`, `gpsTimeSec`, `onJob`, `jobDestCity`, `jobDestCompany`, `clockMinutes`.
+  - `route` (즉시): 탐색 성패/사유, 모드, 지도 버전, 출발/도착/경유지 수, `computeMs`, 환산 거리(`totalDistanceM`)·월드 거리(`worldDistanceM`), 게임 ETA/실주행 ETA, 축척(`mapScale`, `scaleLabel`), 페리/열차·회전 안내 수, 재탐색 여부 및 원인(`rerouteCause`).
+  - `maneuver` / `off_route` / `reroute` / `guidance` / `waypoint` / `arrived` / `tracking` (즉시, 상태 전이 시 기록): 회전 방향·각도·교차로 유형, 이탈 원인(`lateral_deviation` / `wrong_direction`) 및 이탈 거리/시간, 재탐색 결과.
+  - `telemetry` / `error` (즉시): `sdk_connected`, `sdk_disconnected`, `game_paused`, `game_resumed`, `ws_connected`, `ws_disconnected`, `server_started`, `server_stopped`, 예외 타입·메시지·스택 요약.
+- **보관 정책**: 시작 시·세션 생성 시·5분 주기로 닫힌 파일 중 **14일 초과 파일**과 **전체 100 MB 초과 시 가장 오래된 파일**을 자동 삭제하고 빈 날짜 폴더를 정리합니다.
+- **설정 및 API**:
+  - `settings.json`의 `NavDiagnosticLoggingEnabled` (기본 `true`).
+  - `GET /api/nav/logs/status`, `GET /api/nav/logs/session?file=...` (경로 탐색 방지), `GET /api/nav/logs/export.zip` (`diagnostics-summary.json` 포함).
+  - `POST /api/nav/logs/event` (Origin 검증, 16 KB 제한), 루프백 전용 `POST /api/nav/logs/config`, `POST /api/nav/logs/open-folder`.
+  - 웹 설정 모달 **내비게이션 진단 로그 · 오프라인 재현** 및 데스크톱 **서버 설정**에서 자동 로깅 ON/OFF, 로그 폴더 열기, ZIP 내보내기 지원.
+- **오프라인 주행 재현 (`overlay/nav-replay.js`)**:
+  - 저장된 세션 목록 또는 로컬 `.jsonl` 파일을 열어 `drive` 프레임과 주요 이벤트를 재현합니다.
+  - 손상된 JSONL 라인을 건너뛰어 복원력을 유지하며, 재생/일시정지/배속(`1x`/`2x`/`5x`/`10x`)/시크 바/이벤트 클릭 점프/종료를 지원합니다.
+  - 재현 중에는 라이브 WebSocket 프레임 덮어쓰기 및 진단 로그 중복 기록을 차단하고, 종료 시 최신 라이브 상태로 복원합니다.
 
 ---
 
-## 9. 미완료 항목 및 재개 지점
+## 9. 실제 게임 주행 검증 항목 (사용자 확인 체크리스트)
+
+1. `release\ETS2_Telemetry_Server.exe` 실행 후 **서버 설정 → 내비게이션 진단 로그**에서 기본 ON, 저장 경로, 파일 수·용량 표시, 폴더 열기 및 ZIP 내보내기가 정상 동작하는지 확인.
+2. ETS2 실제 주행 중 **생성된 지도 타일 위 트럭 위치·방향·도로 정렬**이 게임 내 미니맵과 일치하는지 확인.
+3. **유럽 대륙(1:19)**과 **영국(1:15)** 구간에서 자체 경로 거리·게임 ETA가 게임 내 내비게이션과 근사하게 일치하고 `게임 GPS`와 `자체 경로`가 혼동 없이 구분 표시되는지 확인.
+4. 화물 수주 시 **현재 화물 목적지 자동 매칭**이 실제 목적지 회사 마당 좌표와 일치하는지 확인.
+5. 주행 중 **고속도로 진출입·프리팹 교차로 회전 방향**, **75 m 측면 이탈 및 역방향 주행 후 3초 지속 자동 재탐색**, **일시정지 중 오재탐색 방지**, **목적지 도착 알림**을 실제 도로에서 확인.
+6. **지도 확대/축소·드래그·속도 연동 자동 줌** 시 시점 튀김 없이 `추적 중` / `추적 일시정지` / `추적 해제`가 자연스럽게 동작하는지 확인.
+7. 주행 중 **대시보드 새로고침 / 서버 일시 해제 및 재연결 / 게임 일시정지** 시 경로 및 안내 상태가 유지되는지 확인.
+8. **Calais ↔ Dover / 항구 페리** 이용 시 페리·열차 점선 경로와 환산 거리·시간 및 실제 이동이 일치하는지 확인.
+9. **음성 안내**: ETS2 자체 음성 안내 또는 음성 MOD가 정상 출력되며 대시보드에서 중복 TTS가 발생하지 않는지 확인.
+10. 주행 종료 후 `%LOCALAPPDATA%\ETSTelemetryDashboard\logs\navigation\`에 세션 `.jsonl`이 저장되었는지 확인하고, 웹 설정의 **오프라인 재현**으로 재생·배속·이벤트 점프·종료 후 라이브 복원이 동작하는지 확인.
+11. 확장 맵 DLC가 설치된 ETS2 및 **ATS(`1:20`)** 설치 환경에서 지도 생성, POI 검색, 도로 그래프 연결률 및 축척 환산 수치를 확인.
+12. 직전 커밋에서 추가된 **위젯별 글자 크기 조정 및 디자인 기본값 복원** UI가 기존과 동일하게 동작하는지 확인.
+
+---
+
+## 10. 추가 검증 결과 (축척·진단 로그·오프라인 재현)
+
+- `build_fast.bat --no-pause`: **PASS** (`C++ 스킵`, `C# 재빌드`, `MapGen 스킵`, 웹 복사 `0` / 삭제 `0` / 유지 `29`, **31.7초**; 최초 UI 반영 빌드 `28.9초`). `TelemetryWebSocketServer.WriteResponse`가 `POST` 응답 본문을 누락해 타임아웃이 나던 버그와 `nav-guidance.js`의 세그먼트 플래그 인덱스 오프셋(`poly[i + 1][2]`)을 테스트 과정에서 발견·수정함.
+- **ETS2 `1.62.4.2` 실데이터 축척 라우팅 실측** (첫 호출 `computeMs`는 7.66 MB `road-graph.json` 초기 파싱 시간 포함):
+  - `Berlin → Hamburg`: `scale=1:19`, **`325.5 km`** (world `17.1 km`), 게임 ETA **`300분`**, 실주행 **`15.8분`**, 환승 0, 분기 안내 **11**, `compute=1635.9 ms` (콜드 로드 포함)
+  - `Calais → Dover`: `scale=1:19/1:15`, **`200.9 km`** (world `68.2 km`), 게임 ETA **`176분`**, 실주행 **`8.2분`**, 열차 **1**, 분기 안내 **10**, `compute=1.1 ms`
+  - `London → Amsterdam`: `scale=1:19/1:15`, **`865.6 km`** (world `106.6 km`), 게임 ETA **`805분`**, 실주행 **`44.3분`**, 열차 **1**, 분기 안내 **16**, `compute=6.6 ms`
+- `node tests/nav-unit.cjs`: **PASS** (좌표 변환, POI, 혼합 축척 폴리라인 보간, 역방향 감지, 일시정지 타이머 정지, `resetTransient`, 신뢰 데이터 전용 차선 검증, JSONL 오프라인 재현).
+- `powershell -NoProfile -ExecutionPolicy Bypass -File tests/dashboard-smoke.ps1`: **PASS**
+  - 합성 그래프(`1:19`, 영국 `1:15`, ATS `1:20`, 페리 혼합 축척, 프리팹 고속도로 우측 진출, 일방통행, 다중 경유지) **PASS**
+  - `NavDiagnosticLogger`(기본 ON, 비동기 큐, 1초 주행 스로틀, 14일·용량 제한 정리, ON/OFF 토글, 경로 탐색 방지, ZIP 무결성) **PASS**
+  - HTTP 진단 로그 API(`/status`, `/event`, `/session`, `/export.zip`, `/config`, 트래버설 `404` 차단) **PASS**
+  - Chromium 모의 주행(`36.1 km → 28.5 km`, `게임 GPS 82.0 km` 구분, `우회전` 배너, 차선 스트립 숨김, `75 m` 이탈 3.6초 후 `reroute=1&cause=lateral_deviation` 자동 재탐색, 연결 해제/재연결 시 경로 보존, 진단 로그 상태 로드 및 오프라인 재현 재생/시크/종료) **PASS**
+  - 기존 위젯·경고·프로필·세로 터치·일지·QR 및 직전 커밋 `#layout-reset-design` 호환 **PASS**
+
+---
+
+## 11. 미완료 항목 및 재개 지점
 
 - **ATS 실데이터 생성 및 라우팅**: 이 PC에 ATS가 미설치되어 미검증. ATS 설치 후 `MapGenerator.exe --game ATS` 또는 서버 설정의 **지도 생성/업데이트**로 바로 검증 가능.
 - **확장 맵 DLC / 지도 MOD**: 현재 기본 맵(`dlc_*.scs` 96개 중 맵 확장 DLC 없음) 기준 검증 완료. 향후 `mod\` 자동 스캔 및 로드 순서 UI 확장 시 `TsMapper(gameDir, mods)`의 두 번째 인자를 연결하면 됨.

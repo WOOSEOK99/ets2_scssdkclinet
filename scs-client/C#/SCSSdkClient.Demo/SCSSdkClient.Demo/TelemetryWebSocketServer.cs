@@ -11,6 +11,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using SCSSdkClient.Object;
 
 namespace SCSSdkClient.Demo {
@@ -43,6 +44,8 @@ namespace SCSSdkClient.Demo {
         internal TripJournal Journal { get; set; }
         internal MapManager Maps { get; set; }
         internal RoadRouter Router { get; set; }
+        internal NavDiagnosticLogger NavLogger { get; set; }
+        internal DashboardSettings Settings { get; set; }
 
         public TelemetryWebSocketServer(int port = 25555, string overlayRoot = null) {
             Port = port;
@@ -449,6 +452,20 @@ namespace SCSSdkClient.Demo {
                     await ServeMapsPost(context).ConfigureAwait(false);
                     return;
                 }
+                if (request.HttpMethod == "POST" && path.StartsWith("/api/nav/logs/", StringComparison.Ordinal)) {
+                    string origin = request.Headers["Origin"];
+                    if (origin != null && !string.Equals(origin, request.Url.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase)) {
+                        context.Response.StatusCode = 403;
+                        return;
+                    }
+                    bool allowNonLoopback = path == "/api/nav/logs/event";
+                    if (!allowNonLoopback && !IPAddress.IsLoopback(request.RemoteEndPoint.Address)) {
+                        context.Response.StatusCode = 403;
+                        return;
+                    }
+                    await ServeNavLogsPost(context).ConfigureAwait(false);
+                    return;
+                }
                 if (request.HttpMethod != "GET" && request.HttpMethod != "HEAD") {
                     context.Response.StatusCode = 405;
                     context.Response.AddHeader("Allow", "GET, HEAD, POST");
@@ -470,6 +487,10 @@ namespace SCSSdkClient.Demo {
                     await ServeMapsGet(context).ConfigureAwait(false);
                     return;
                 }
+                if (path.StartsWith("/api/nav/logs/", StringComparison.Ordinal)) {
+                    await ServeNavLogsGet(context).ConfigureAwait(false);
+                    return;
+                }
                 if (path == "/api/nav/route") {
                     await ServeRoute(context).ConfigureAwait(false);
                     return;
@@ -477,6 +498,7 @@ namespace SCSSdkClient.Demo {
                 await ServeFile(context).ConfigureAwait(false);
             } catch (Exception ex) {
                 Console.WriteLine($"[Dashboard] {ex.Message}");
+                NavLogger?.LogError("http_server", ex);
                 try { context.Response.StatusCode = 500; } catch (InvalidOperationException) { }
             } finally {
                 try { context.Response.Close(); } catch (ObjectDisposedException) { }
@@ -598,6 +620,98 @@ namespace SCSSdkClient.Demo {
             }
         }
 
+        private async Task ServeNavLogsGet(HttpListenerContext context) {
+            var logger = NavLogger;
+            if (logger == null) { context.Response.StatusCode = 503; return; }
+            string path = context.Request.Url.AbsolutePath;
+            if (path == "/api/nav/logs/status") {
+                byte[] bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(logger.GetStatus()));
+                await WriteResponse(context, "application/json; charset=utf-8", bytes).ConfigureAwait(false);
+                return;
+            }
+            if (path == "/api/nav/logs/session") {
+                var q = System.Web.HttpUtility.ParseQueryString(context.Request.Url.Query);
+                string file = q["file"];
+                string content = logger.ReadSession(file);
+                if (content == null) { context.Response.StatusCode = 404; return; }
+                byte[] bytes = Encoding.UTF8.GetBytes(content);
+                await WriteResponse(context, "application/x-ndjson; charset=utf-8", bytes).ConfigureAwait(false);
+                return;
+            }
+            if (path == "/api/nav/logs/export.zip") {
+                string fileName = $"nav-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
+                byte[] zip = await Task.Run(() => logger.ExportZipBytes(new {
+                    maps = Maps?.GetStatus(),
+                    urls = Urls
+                })).ConfigureAwait(false);
+                context.Response.AddHeader("Content-Disposition", $"attachment; filename={fileName}");
+                await WriteResponse(context, "application/zip", zip).ConfigureAwait(false);
+                return;
+            }
+            context.Response.StatusCode = 404;
+        }
+
+        private async Task ServeNavLogsPost(HttpListenerContext context) {
+            var logger = NavLogger;
+            if (logger == null) { context.Response.StatusCode = 503; return; }
+            string path = context.Request.Url.AbsolutePath;
+            try {
+                if (path == "/api/nav/logs/event") {
+                    string body = await ReadBodyLimited(context.Request, 16384).ConfigureAwait(false);
+                    if (body == null) { context.Response.StatusCode = 413; return; }
+                    var obj = Newtonsoft.Json.Linq.JObject.Parse(body);
+                    bool ok = logger.LogClientEvent(obj);
+                    byte[] resp = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { ok }));
+                    await WriteResponse(context, "application/json; charset=utf-8", resp).ConfigureAwait(false);
+                    return;
+                }
+                if (path == "/api/nav/logs/config") {
+                    string body = await ReadBodyLimited(context.Request, 4096).ConfigureAwait(false);
+                    if (body == null) { context.Response.StatusCode = 413; return; }
+                    var obj = Newtonsoft.Json.Linq.JObject.Parse(body);
+                    if (obj["enabled"] != null && obj["enabled"].Type == Newtonsoft.Json.Linq.JTokenType.Boolean) {
+                        bool enabled = obj["enabled"].Value<bool>();
+                        logger.Enabled = enabled;
+                        if (Settings != null) {
+                            Settings.NavDiagnosticLoggingEnabled = enabled;
+                            Settings.Save();
+                        }
+                    }
+                    byte[] resp = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(logger.GetStatus()));
+                    await WriteResponse(context, "application/json; charset=utf-8", resp).ConfigureAwait(false);
+                    return;
+                }
+                if (path == "/api/nav/logs/open-folder") {
+                    logger.OpenLogsFolder();
+                    byte[] resp = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { ok = true, path = logger.LogsRoot }));
+                    await WriteResponse(context, "application/json; charset=utf-8", resp).ConfigureAwait(false);
+                    return;
+                }
+                context.Response.StatusCode = 404;
+            } catch (Exception ex) {
+                logger.LogError("nav_logs_post", ex);
+                context.Response.StatusCode = 400;
+                byte[] err = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { ok = false, message = ex.Message }));
+                await WriteResponse(context, "application/json; charset=utf-8", err).ConfigureAwait(false);
+            }
+        }
+
+        private static async Task<string> ReadBodyLimited(HttpListenerRequest request, int maxBytes) {
+            if (request.ContentLength64 > maxBytes) return null;
+            using (var ms = new MemoryStream()) {
+                var buf = new byte[4096];
+                int total = 0;
+                while (true) {
+                    int read = await request.InputStream.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false);
+                    if (read == 0) break;
+                    total += read;
+                    if (total > maxBytes) return null;
+                    ms.Write(buf, 0, read);
+                }
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
+        }
+
         private async Task ServeRoute(HttpListenerContext context) {
             var router = Router;
             if (router == null) {
@@ -608,20 +722,52 @@ namespace SCSSdkClient.Demo {
             var q = System.Web.HttpUtility.ParseQueryString(context.Request.Url.Query);
             string game = q["game"] ?? "ETS2";
             string mode = q["mode"] ?? "highway";
+            bool isReroute = q["reroute"] == "1" || string.Equals(q["reroute"], "true", StringComparison.OrdinalIgnoreCase);
+            string rerouteCause = q["cause"] ?? "";
             var pts = new List<(double x, double z)>();
-            if (TryParsePoint(q["from"], out var fromPt)) pts.Add(fromPt);
+            bool hasFrom = TryParsePoint(q["from"], out var fromPt);
+            if (hasFrom) pts.Add(fromPt);
             string wpRaw = q["wp"];
+            int waypointCount = 0;
             if (!string.IsNullOrWhiteSpace(wpRaw)) {
                 foreach (var seg in wpRaw.Split(';')) {
-                    if (TryParsePoint(seg, out var wp)) pts.Add(wp);
+                    if (TryParsePoint(seg, out var wp)) { pts.Add(wp); waypointCount++; }
                 }
             }
-            if (TryParsePoint(q["to"], out var toPt)) pts.Add(toPt);
+            bool hasTo = TryParsePoint(q["to"], out var toPt);
+            if (hasTo) pts.Add(toPt);
             double? heading = null;
             if (double.TryParse(q["heading"], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double hVal))
                 heading = hVal;
 
             string json = await Task.Run(() => router.Route(game, pts, mode, heading)).ConfigureAwait(false);
+            if (NavLogger != null && NavLogger.Enabled) {
+                try {
+                    var parsed = Newtonsoft.Json.Linq.JObject.Parse(json);
+                    NavLogger.LogRoute(new {
+                        game = parsed["game"]?.ToString() ?? game.ToUpperInvariant(),
+                        ok = parsed["ok"]?.Value<bool>() ?? false,
+                        reason = parsed["reason"]?.ToString() ?? "",
+                        mode = parsed["mode"]?.ToString() ?? mode,
+                        mapVersion = parsed["mapVersion"]?.ToString() ?? "",
+                        from = hasFrom ? new { x = Math.Round(fromPt.x, 1), z = Math.Round(fromPt.z, 1) } : null,
+                        to = hasTo ? new { x = Math.Round(toPt.x, 1), z = Math.Round(toPt.z, 1) } : null,
+                        waypointsCount = waypointCount,
+                        computeMs = parsed["computeMs"]?.Value<double>() ?? 0,
+                        totalDistanceM = parsed["totalDistanceM"]?.Value<double>() ?? 0,
+                        worldDistanceM = parsed["worldDistanceM"]?.Value<double>() ?? 0,
+                        totalTimeSec = parsed["totalTimeSec"]?.Value<double>() ?? 0,
+                        realTimeSec = parsed["realTimeSec"]?.Value<double>() ?? 0,
+                        mapScale = parsed["mapScale"]?.Value<double>() ?? 0,
+                        scaleLabel = parsed["scaleLabel"]?.ToString() ?? "",
+                        ferryCount = parsed["ferryCount"]?.Value<int>() ?? 0,
+                        trainCount = parsed["trainCount"]?.Value<int>() ?? 0,
+                        maneuverCount = (parsed["maneuvers"] as Newtonsoft.Json.Linq.JArray)?.Count ?? 0,
+                        isReroute,
+                        rerouteCause
+                    });
+                } catch { }
+            }
             await WriteResponse(context, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json)).ConfigureAwait(false);
         }
 
@@ -693,7 +839,7 @@ namespace SCSSdkClient.Demo {
             context.Response.ContentType = contentType;
             context.Response.ContentLength64 = body.Length;
             context.Response.AddHeader("Cache-Control", "no-store");
-            if (context.Request.HttpMethod == "GET") await context.Response.OutputStream.WriteAsync(body, 0, body.Length).ConfigureAwait(false);
+            if (context.Request.HttpMethod != "HEAD") await context.Response.OutputStream.WriteAsync(body, 0, body.Length).ConfigureAwait(false);
         }
 
         private sealed class Connection {

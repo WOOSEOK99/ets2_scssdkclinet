@@ -20,8 +20,10 @@ namespace SCSSdkClient.Demo {
         private DashboardSettings _settings;
         private MapManager _mapManager;
         private RoadRouter _roadRouter;
+        private NavDiagnosticLogger _navLogger;
         private volatile string _runningGame;
         private SCSTelemetry.SpecialEvents _lastEvents;
+        private bool _lastPausedLogged;
 
         // ── 상태 추적 ─────────────────────────────────────────────────────
         private bool _connected   = false;   // 게임(공유메모리) 연결 여부
@@ -43,12 +45,17 @@ namespace SCSSdkClient.Demo {
             }
             _mapManager = new MapManager(_settings);
             _roadRouter = new RoadRouter(_mapManager);
+            try {
+                _navLogger = new NavDiagnosticLogger(_settings.NavDiagnosticLoggingEnabled, warn: msg => Log(msg, LogLevel.Warning));
+            } catch (Exception ex) {
+                Log("내비게이션 진단 로거 초기화 실패 · " + ex.Message, LogLevel.Warning);
+            }
             var settingsButton = new Button {
                 Text = "서버 설정", Location = new Point(160, 38), Size = new Size(110, 36),
                 FlatStyle = FlatStyle.Flat, ForeColor = Color.WhiteSmoke
             };
             settingsButton.Click += (sender, args) => {
-                using (var dialog = new ServerSettingsForm(_settings, _connected, _mapManager)) dialog.ShowDialog(this);
+                using (var dialog = new ServerSettingsForm(_settings, _connected, _mapManager, _navLogger)) dialog.ShowDialog(this);
             };
             panelTop.Controls.Add(settingsButton);
             btnOpenDashboard.Enabled = false;
@@ -105,8 +112,10 @@ namespace SCSSdkClient.Demo {
                 if (Telemetry.Error != null) {
                     Log($"텔레메트리 오류: {Telemetry.Error.Message}", LogLevel.Error);
                     Log("게임이 실행 중인지, 그리고 scs-telemetry.dll 플러그인이 설치되어 있는지 확인하세요.", LogLevel.Warning);
+                    _navLogger?.LogError("telemetry_connect", Telemetry.Error);
                 } else {
                     Log($"텔레메트리 연결 성공. 공유메모리: {Telemetry.Map}", LogLevel.Success);
+                    _navLogger?.LogTelemetryEvent("server_started", _runningGame ?? "", new { map = Telemetry.Map });
                 }
 
                 _connected = true;
@@ -118,6 +127,7 @@ namespace SCSSdkClient.Demo {
                 // 웹 브라우저 자동 실행
                 OpenDashboardBrowser();
             } catch (Exception ex) {
+                _navLogger?.LogError("connect_click", ex);
                 Disconnect();
                 Log($"연결 실패: {ex.Message}", LogLevel.Error);
             }
@@ -131,6 +141,8 @@ namespace SCSSdkClient.Demo {
                     var server = new TelemetryWebSocketServer(25555);
                     server.Maps = _mapManager;
                     server.Router = _roadRouter;
+                    server.NavLogger = _navLogger;
+                    server.Settings = _settings;
                     _wsServer = server;
                     server.ClientConnected += OnWsClientConnected;
                     server.ClientDisconnected += OnWsClientDisconnected;
@@ -256,7 +268,9 @@ namespace SCSSdkClient.Demo {
             _runningGame = null;
             _gamePaused = false;
             _lastSdkActiveLogged = false;
+            _lastPausedLogged = false;
             _lastEvents = null;
+            _navLogger?.LogTelemetryEvent("server_stopped", "");
 
             if (!isClosing) {
                 btnOpenDashboard.Enabled = false;
@@ -275,7 +289,10 @@ namespace SCSSdkClient.Demo {
             bool wasActive = _sdkActive;
             _sdkActive = data.SdkActive && (updated || wasActive) && running != null && running.Split('/').Contains(data.Game.ToString(), StringComparer.OrdinalIgnoreCase);
             _gamePaused = _sdkActive && data.Paused;
-            if (_sdkActive) _journal?.Queue(data);
+            if (_sdkActive) {
+                _journal?.Queue(data);
+                _navLogger?.LogDrive(data);
+            }
 
             // HTML 클라이언트에 브로드캐스트
             if (_sdkActive && (EventsChanged(data.SpecialEventsValues) || updated || !wasActive)) _wsServer?.Broadcast(data);
@@ -291,10 +308,20 @@ namespace SCSSdkClient.Demo {
             // SDK 최초 활성화 감지 로그
             if (_sdkActive && !_lastSdkActiveLogged) {
                 _lastSdkActiveLogged = true;
+                _lastPausedLogged = _gamePaused;
                 Log($"✅ 게임 감지! {data.Game} v{data.GameVersion} | SDK v{data.DllVersion}", LogLevel.Success);
+                _navLogger?.LogTelemetryEvent("sdk_connected", data.Game.ToString().ToUpperInvariant(), new {
+                    gameVersion = data.GameVersion.ToString(),
+                    dllVersion = data.DllVersion
+                });
             } else if (!_sdkActive && _lastSdkActiveLogged) {
                 _lastSdkActiveLogged = false;
+                _lastPausedLogged = false;
                 Log("⚠️ 게임 SDK 비활성화됨 (게임 종료?)", LogLevel.Warning);
+                _navLogger?.LogTelemetryEvent("sdk_disconnected", data.Game.ToString().ToUpperInvariant());
+            } else if (_sdkActive && _gamePaused != _lastPausedLogged) {
+                _lastPausedLogged = _gamePaused;
+                _navLogger?.LogTelemetryEvent(_gamePaused ? "game_paused" : "game_resumed", data.Game.ToString().ToUpperInvariant());
             }
         }
 
@@ -331,10 +358,12 @@ namespace SCSSdkClient.Demo {
 
         private void OnWsClientConnected(int count) {
             Log($"🌐 HTML 클라이언트 연결됨 (현재 {count}개)", LogLevel.Success);
+            _navLogger?.LogTelemetryEvent("ws_connected", _runningGame ?? "", new { clientCount = count });
         }
 
         private void OnWsClientDisconnected(int count) {
             Log($"🌐 HTML 클라이언트 연결 해제 (현재 {count}개)", LogLevel.Info);
+            _navLogger?.LogTelemetryEvent("ws_disconnected", _runningGame ?? "", new { clientCount = count });
         }
 
         // ────────────────────────────────────────────────────────────────
@@ -433,6 +462,8 @@ namespace SCSSdkClient.Demo {
 
         private void SCSSdkClientDemo_FormClosing(object sender, FormClosingEventArgs e) {
             Disconnect(isClosing: true);
+            try { _navLogger?.Dispose(); } catch { }
+            _navLogger = null;
         }
 
         // ── 이하: 기존 코드 호환용 빈 핸들러 (이전 Designer 참조) ─────────

@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const NavPoi = require('../overlay/nav-poi.js');
 const NavGuidance = require('../overlay/nav-guidance.js');
+const NavReplay = require('../overlay/nav-replay.js');
 
 // 1. Coordinate projection / unprojection round-trip
 {
@@ -133,4 +134,113 @@ const NavGuidance = require('../overlay/nav-guidance.js');
     assert.equal(bare.update({ x: 100, z: 0 }, 1000).nextManeuver, null);
 }
 
-console.log('PASS: nav-unit.cjs (projection, POI search/missing/nearest/cargo, guidance/off-route/cooldown/maneuver/arrival).');
+// 5. Scaled polyline interpolation (mixed EU 1:19 + ferry + UK 1:15), wrong-direction, pause freeze, resetTransient
+{
+    const mixedRoute = {
+        ok: true,
+        mapScale: 17.5,
+        totalDistanceM: 19000 + 40000 + 15000,
+        totalTimeSec: 950 + 2700 + 750,
+        realTimeSec: 50 + 0 + 50,
+        polyline: [
+            [0, 0, 0, 0, 0, 0],
+            [1000, 0, 0, 19000, 950, 50],       // EU 1:19 (1000 world m = 19 km)
+            [2000, 0, 2, 59000, 3650, 50],      // Train transfer (40 km scaled, 0 real driving sec)
+            [3000, 0, 0, 74000, 4400, 100]      // UK 1:15 (1000 world m = 15 km)
+        ],
+        maneuvers: [
+            { type: 'train', label: '열차 터미널 탑승', x: 1000, z: 0, atDistanceM: 19000, atWorldDistanceM: 1000 },
+            { type: 'arrive', label: '목적지 도착', x: 3000, z: 0, atDistanceM: 74000, atWorldDistanceM: 3000 }
+        ]
+    };
+    const tr = NavGuidance.createTracker(mixedRoute);
+    // Midpoint on EU 1:19 segment (x=500)
+    const m1 = tr.update({ x: 500, z: 0, heading: 0.75, speedKph: 60, paused: false }, 1000); // heading 0.75 => +X (East)
+    assert.equal(m1.status, 'guiding');
+    assert.ok(Math.abs(m1.remainingM - 64500) < 10, `expected ~64500m, got ${m1.remainingM}`);
+    assert.ok(Math.abs(m1.remainingRealSec - 75) < 1, `expected ~75s real, got ${m1.remainingRealSec}`);
+    assert.equal(m1.nextManeuver.type, 'train');
+    assert.ok(Math.abs(m1.nextManeuverDistM - 9500) < 10);
+
+    // Midpoint on UK 1:15 segment (x=2500)
+    const m2 = tr.update({ x: 2500, z: 0, heading: 0.75, speedKph: 60, paused: false }, 2000);
+    assert.ok(Math.abs(m2.remainingM - 7500) < 10, `expected ~7500m, got ${m2.remainingM}`);
+    assert.ok(Math.abs(m2.remainingRealSec - 25) < 1, `expected ~25s real, got ${m2.remainingRealSec}`);
+
+    // Wrong direction on road segment (heading 0.25 => -X West while route goes +X East)
+    const w1 = tr.update({ x: 2200, z: 0, heading: 0.25, speedKph: 50, paused: false }, 3000);
+    assert.equal(w1.status, 'off_route');
+    assert.equal(w1.offRouteReason, 'wrong_direction');
+    assert.equal(w1.shouldReroute, false);
+
+    // Pause freezes off-route duration
+    const wp = tr.update({ x: 2200, z: 0, heading: 0.25, speedKph: 50, paused: true }, 7000);
+    assert.equal(wp.shouldReroute, false, 'paused should not trigger reroute');
+    const wu = tr.update({ x: 2200, z: 0, heading: 0.25, speedKph: 50, paused: false }, 12000);
+    assert.ok(wu.offRouteSec >= 3.9 && wu.offRouteSec < 4.5, `pause gap should be excluded, got ${wu.offRouteSec}`);
+    assert.equal(wu.shouldReroute, true);
+
+    // resetTransient clears off-route timer without losing progress
+    tr.resetTransient();
+    const afterReset = tr.update({ x: 2200, z: 0, heading: 0.25, speedKph: 50, paused: false }, 13000);
+    assert.equal(afterReset.offRouteSec, 0);
+}
+
+// 6. Strict lane guidance validation
+{
+    assert.equal(NavGuidance.validateLaneGuidance(null), null);
+    assert.equal(NavGuidance.validateLaneGuidance({}), null);
+    assert.equal(NavGuidance.validateLaneGuidance({ lanes: { total: 3, recommended: [2] } }), null, 'missing reliable flag');
+    assert.equal(NavGuidance.validateLaneGuidance({ lanes: { reliable: false, total: 3, recommended: [2] } }), null, 'reliable=false');
+    assert.equal(NavGuidance.validateLaneGuidance({ lanes: { reliable: true, total: 1, recommended: [0] } }), null, 'total<2');
+    assert.equal(NavGuidance.validateLaneGuidance({ lanes: { reliable: true, total: 3, recommended: [0, 1, 2] } }), null, 'all lanes recommended');
+    assert.equal(NavGuidance.validateLaneGuidance({ lanes: { reliable: true, total: 3, recommended: [3] } }), null, 'out of range index');
+    const ok = NavGuidance.validateLaneGuidance({ lanes: { reliable: true, total: 4, recommended: [3, 2], source: 'ppd_verified' } });
+    assert.deepEqual(ok, { total: 4, recommended: [2, 3], source: 'ppd_verified' });
+}
+
+// 7. NavReplay: JSONL parsing with malformed line tolerance, frame building, seek & events
+{
+    const logText = [
+        JSON.stringify({ sessionId: 's1', ms: 1000, type: 'telemetry', game: 'ETS2', state: 'sdk_connected' }),
+        '{broken json line',
+        JSON.stringify({ sessionId: 's1', ms: 2000, type: 'drive', game: 'ETS2', x: 100, y: 10, z: 200, heading: 0.5, speedKph: 72, speedLimitKph: 80, gpsDistanceM: 50000, gpsTimeSec: 2400, onJob: true, jobDestCity: 'Hamburg', jobDestCompany: 'Trameri', clockMinutes: 1400, localScale: 19 }),
+        JSON.stringify({ sessionId: 's1', ms: 2500, type: 'off_route', game: 'ETS2', cause: 'lateral_deviation', lateralErrorM: 92 }),
+        JSON.stringify({ sessionId: 's1', ms: 3000, type: 'drive', game: 'ETS2', x: 150, y: 10, z: 200, heading: 0.5, speedKph: 65, speedLimitKph: 80, gpsDistanceM: 49000, gpsTimeSec: 2350, onJob: true, jobDestCity: 'Hamburg', jobDestCompany: 'Trameri', clockMinutes: 1401, localScale: 19 })
+    ].join('\n');
+
+    const parsed = NavReplay.parseJsonl(logText);
+    assert.equal(parsed.malformedLines, 1);
+    assert.equal(parsed.driveFrames.length, 2);
+    assert.equal(parsed.events.length, 2);
+    assert.equal(parsed.game, 'ETS2');
+    assert.equal(parsed.durationMs, 1000);
+
+    const frame0 = NavReplay.buildTelemetryFrame(parsed.driveFrames[0], parsed.game);
+    assert.equal(frame0.system.simulated, true);
+    assert.equal(frame0.system.replaying, true);
+    assert.equal(frame0.truck.speed.kph, 72);
+    assert.equal(frame0.navigation.distanceM, 50000);
+    assert.equal(frame0.job.destination.city, 'Hamburg');
+
+    const seenFrames = [];
+    const seenEvents = [];
+    let stopped = false;
+    const player = NavReplay.createPlayer(parsed, {
+        onFrame: (f, idx) => seenFrames.push({ idx, x: f.truck.position.x }),
+        onEvent: ev => seenEvents.push(ev.type),
+        onStop: () => { stopped = true; },
+        setTimeout: () => 1,
+        clearTimeout: () => {}
+    });
+    player.seek(0);
+    assert.equal(seenFrames[0].x, 100);
+    player.seekToMs(2600);
+    assert.equal(player.getState().index, 1);
+    player.setSpeed(5);
+    assert.equal(player.getState().speed, 5);
+    player.stop();
+    assert.equal(stopped, true);
+}
+
+console.log('PASS: nav-unit.cjs (projection, POI, scaled guidance, wrong-dir/pause freeze, lane validation, replay).');

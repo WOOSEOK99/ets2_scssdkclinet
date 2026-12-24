@@ -492,6 +492,20 @@
         </div>
     </header>
 
+    <div id="nav-replay-bar" class="nav-replay-bar" hidden>
+        <span id="nav-replay-label">오프라인 재현</span>
+        <button id="nav-replay-play" type="button" class="btn-settings">재생</button>
+        <select id="nav-replay-speed" class="btn-settings" aria-label="재현 배속">
+            <option value="1">1x</option>
+            <option value="2">2x</option>
+            <option value="5">5x</option>
+            <option value="10">10x</option>
+        </select>
+        <input id="nav-replay-seek" type="range" min="0" max="0" value="0" aria-label="재현 위치">
+        <span id="nav-replay-time">00:00 / 00:00</span>
+        <button id="nav-replay-stop" type="button" class="btn-settings">종료</button>
+    </div>
+
     <div class="dashboard-grid">
 
         <!-- LEFT COLUMN -->
@@ -684,6 +698,7 @@
                 <div id="nav-turn-banner" class="nav-turn-banner" hidden>
                     <span id="nav-turn-icon" class="nav-turn-icon">↑</span>
                     <span id="nav-turn-text">—</span>
+                    <span id="nav-lane-strip" class="nav-lane-strip" hidden></span>
                     <span id="nav-turn-dist" class="nav-turn-dist">—</span>
                 </div>
                 <div id="nav-drawer" class="nav-drawer" hidden>
@@ -921,6 +936,24 @@
             </div>
             <p class="journal-note">생성·복구 제어는 로컬 PC(127.0.0.1/localhost) 접속에서만 허용됩니다. 생성된 지도는 배포 폴더와 분리된 사용자 캐시 폴더에 저장됩니다.</p>
         </details>
+        <details id="nav-diag-details"><summary>내비게이션 진단 로그 · 오프라인 재현</summary>
+            <div class="nav-diag-controls">
+                <label class="nav-inline-check"><input type="checkbox" id="nav-diag-enabled" checked> 자동 진단 로깅 사용 (기본 켜짐)</label>
+                <span id="nav-diag-status" class="journal-note">로그 상태를 확인하는 중…</span>
+            </div>
+            <div class="settings-actions">
+                <button id="nav-diag-open-folder" type="button" class="btn-settings">로그 폴더 열기</button>
+                <button id="nav-diag-export-zip" type="button" class="btn-settings">진단 로그 ZIP 내보내기</button>
+            </div>
+            <div class="nav-diag-replay-picker">
+                <select id="nav-diag-sessions" class="btn-settings" aria-label="저장된 세션 로그"></select>
+                <button id="nav-diag-load-session" type="button" class="btn-settings" disabled>재현 불러오기</button>
+                <label class="btn-settings" for="nav-diag-file">파일 열기</label>
+                <input type="file" id="nav-diag-file" accept=".jsonl,.log,application/x-ndjson,text/plain" hidden>
+            </div>
+            <div id="nav-diag-events" class="nav-diag-events"></div>
+            <p class="journal-note">음성 안내는 ETS2/ATS 자체 음성 안내 및 음성 MOD 사용을 우선하며 별도 TTS는 포함하지 않습니다.</p>
+        </details>
         <div class="settings-actions">
             <button id="dashboard-fullscreen" type="button" class="btn-settings">전체 화면</button>
             <a href="/connect.html" class="btn-settings" target="_blank" rel="noopener">기기 접속 QR</a>
@@ -933,6 +966,7 @@
     <script src="/layout.js"></script>
     <script src="/nav-poi.js"></script>
     <script src="/nav-guidance.js"></script>
+    <script src="/nav-replay.js"></script>
     <script src="/navigation.js"></script>
     <script>
         // --- 헬퍼 함수 ---
@@ -1039,8 +1073,8 @@
             // 3. Nav
             const nav = data.navigation;
             document.getElementById("speed-limit-container").innerHTML = nav.speedLimitKph > 0 ? `<div class="speed-limit-sign">${Math.round(nav.speedLimitKph)}</div>` : `<div class="speed-limit-none">제한 없음</div>`;
-            document.getElementById("nav-distance").textContent = nav.distanceM >= 1000 ? (nav.distanceM / 1000).toFixed(1) + " km" : Math.round(nav.distanceM) + " m";
-            document.getElementById("nav-time").textContent = formatSec(nav.timeRemainingSec);
+            document.getElementById("nav-distance").textContent = nav.distanceM > 0 ? (nav.distanceM >= 1000 ? (nav.distanceM / 1000).toFixed(1) + " km" : Math.round(nav.distanceM) + " m") : "—";
+            document.getElementById("nav-time").textContent = nav.timeRemainingSec > 0 ? formatSec(nav.timeRemainingSec) : "—";
 
             // 4. Job
             const jobActiveContent = document.getElementById("job-active-content");
@@ -1149,28 +1183,56 @@
         }
 
         // --- WebSocket ---
+        let reconnectTimer = null;
+        let reconnectDelay = 1000;
+        let lastLiveFrame = null;
+        window.restoreLiveUI = () => {
+            if (lastLiveFrame) updateUI(lastLiveFrame);
+            else {
+                DashboardMetrics.update(null);
+                DashboardNavigation.update(null);
+            }
+        };
+        function scheduleReconnect() {
+            if (reconnectTimer) return;
+            const wait = reconnectDelay;
+            reconnectDelay = Math.min(5000, Math.round(reconnectDelay * 1.5));
+            reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, wait);
+        }
         function connect() {
+            if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
             const scheme = location.protocol === "https:" ? "wss:" : "ws:";
             const ws = new WebSocket(scheme + "//" + location.host + "/");
             ws.onopen = () => {
+                reconnectDelay = 1000;
                 document.getElementById("ws-status").textContent = "서버 연결됨";
                 document.getElementById("ws-status").className = "badge active";
             };
-            ws.onmessage = (e) => { try { updateUI(JSON.parse(e.data)); } catch (err) { console.error(err); } };
+            ws.onmessage = (e) => {
+                try {
+                    const frame = JSON.parse(e.data);
+                    lastLiveFrame = frame;
+                    if (window.DashboardNavigation?.isReplaying?.()) return;
+                    updateUI(frame);
+                } catch (err) { console.error(err); }
+            };
             ws.onclose = () => {
-                document.body.classList.add('dashboard-offline');
-                document.getElementById("connection-status").className = "disconnected";
+                lastLiveFrame = null;
                 document.getElementById("ws-status").textContent = "재연결 중...";
                 document.getElementById("ws-status").className = "badge warning";
-                document.getElementById("sdk-status").textContent = "SDK OFF";
-                document.getElementById("sdk-status").className = "badge";
-                document.getElementById("game-process-status").textContent = "게임 상태 미확인";
-                document.getElementById("game-process-status").className = "badge";
-                document.getElementById("paused-badge").style.display = "none";
-                DashboardMetrics.update(null);
-                DashboardNavigation.update(null);
-                prevEvents = {};
-                setTimeout(connect, 3000);
+                if (!window.DashboardNavigation?.isReplaying?.()) {
+                    document.body.classList.add('dashboard-offline');
+                    document.getElementById("connection-status").className = "disconnected";
+                    document.getElementById("sdk-status").textContent = "SDK OFF";
+                    document.getElementById("sdk-status").className = "badge";
+                    document.getElementById("game-process-status").textContent = "게임 상태 미확인";
+                    document.getElementById("game-process-status").className = "badge";
+                    document.getElementById("paused-badge").style.display = "none";
+                    DashboardMetrics.update(null);
+                    DashboardNavigation.update(null);
+                    prevEvents = {};
+                }
+                scheduleReconnect();
             };
         }
 

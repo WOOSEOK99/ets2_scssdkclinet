@@ -373,3 +373,28 @@ header { gap: 8px; height: auto; min-height: 45px; flex-wrap: wrap; }
     .dashboard-grid { gap: 6px; }
     .status-container { font-size: 11px; }
 }
+.nav-lane-strip { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; }
+.nav-lane-cell {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 18px; height: 18px; padding: 0 3px; border-radius: 3px;
+    background: #1f2937; border: 1px solid #475569; color: #94a3b8; font-size: 11px; font-weight: 700;
+}
+.nav-lane-cell.recommended { background: #1d4ed8; border-color: #60a5fa; color: #fff; }
+.nav-replay-bar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    background: #1e293b; border: 1px solid #3b82f6; border-radius: 6px;
+    padding: 6px 10px; font-size: 12px; flex-shrink: 0;
+}
+.nav-replay-bar input[type="range"] { flex: 1; min-width: 120px; }
+.nav-diag-controls { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.nav-diag-replay-picker { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.nav-diag-replay-picker select { flex: 1; min-width: 180px; }
+.nav-diag-events {
+    display: flex; flex-direction: column; gap: 3px; max-height: 150px; overflow: auto;
+    background: #15181e; border: 1px solid #334155; border-radius: 6px; padding: 4px; font-size: 12px;
+}
+.nav-diag-event-item {
+    text-align: left; background: #1f2430; color: var(--text-main);
+    border: 1px solid #334155; border-radius: 4px; padding: 4px 6px; cursor: pointer; font-size: 11px;
+}
+.nav-diag-event-item:hover { background: #2d3748; }

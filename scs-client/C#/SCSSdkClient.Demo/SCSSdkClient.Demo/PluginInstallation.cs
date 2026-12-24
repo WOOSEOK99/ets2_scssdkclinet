@@ -14,6 +14,7 @@ namespace SCSSdkClient.Demo {
         private static readonly string SettingsPath = Path.Combine(DirectoryPath, "settings.json");
 
         public bool AllowLan { get; set; }
+        public bool NavDiagnosticLoggingEnabled { get; set; } = true;
         public Dictionary<string, string> GamePaths { get; set; } = new Dictionary<string, string>();
 
         public static DashboardSettings Load() {

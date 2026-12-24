@@ -138,7 +138,11 @@
         metric('nav-route', '경로 정보', ['상태', '목적지', '자체 남은 거리', '페리 / 열차'], () => {
             const g = lastGuidance;
             if (!g || g.status === 'idle') return ['대기', '—', '—', '—'];
-            const statusText = g.status === 'arrived' ? '도착' : g.status === 'off_route' ? '경로 이탈 · 재탐색' : '안내 중';
+            const scaleSuffix = g.scaleLabel ? ` (${g.scaleLabel})` : '';
+            const statusText = g.status === 'arrived' ? '자체 · 도착'
+                : g.status === 'off_route' ? '자체 · 이탈/재탐색'
+                : g.status === 'ready' ? `자체 · 대기${scaleSuffix}`
+                : `자체 · 안내 중${scaleSuffix}`;
             const distText = window.NavGuidance ? window.NavGuidance.formatDist(g.remainingM) : '—';
             const transfer = `페리 ${g.ferryCount || 0} · 열차 ${g.trainCount || 0}`;
             return [statusText, g.destinationLabel || '—', distText, transfer];
