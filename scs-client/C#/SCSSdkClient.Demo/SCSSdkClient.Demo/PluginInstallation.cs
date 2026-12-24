@@ -17,9 +17,11 @@ namespace SCSSdkClient.Demo {
         public Dictionary<string, string> GamePaths { get; set; } = new Dictionary<string, string>();
 
         public static DashboardSettings Load() {
-            return File.Exists(SettingsPath)
+            var settings = File.Exists(SettingsPath)
                 ? JsonConvert.DeserializeObject<DashboardSettings>(File.ReadAllText(SettingsPath)) ?? new DashboardSettings()
                 : new DashboardSettings();
+            if (settings.GamePaths == null) settings.GamePaths = new Dictionary<string, string>();
+            return settings;
         }
 
         public void Save() {
@@ -123,7 +125,7 @@ namespace SCSSdkClient.Demo {
         public string LatestBackup(string folder) {
             var directory = Path.GetDirectoryName(PluginPath(folder));
             return Directory.Exists(directory)
-                ? Directory.EnumerateFiles(directory, "scs-telemetry.dll.backup-*").OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault()
+                ? Directory.EnumerateFiles(directory, "scs-telemetry.dll.backup-*").OrderByDescending(path => path, StringComparer.Ordinal).FirstOrDefault()
                 : null;
         }
 

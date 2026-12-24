@@ -66,6 +66,8 @@
     </Compile>
     <Compile Include="Program.cs" />
     <Compile Include="PluginInstallation.cs" />
+    <Compile Include="JournalDatabase.cs" />
+    <Compile Include="TripJournal.cs" />
     <Compile Include="ServerSettingsForm.cs" />
     <Compile Include="TelemetryWebSocketServer.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

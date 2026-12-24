@@ -1,8 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
@@ -16,82 +21,92 @@ namespace SCSSdkClient.Demo {
     /// </summary>
     public class TelemetryWebSocketServer {
 
-        private HttpListener _httpListener;
-        private readonly List<WebSocket> _clients = new List<WebSocket>();
+        private readonly List<HttpListener> _listeners = new List<HttpListener>();
+        private readonly List<Connection> _clients = new List<Connection>();
         private readonly object _clientsLock = new object();
-        private bool _isRunning;
+        private readonly List<UnicastIPAddressInformation> _lan = new List<UnicastIPAddressInformation>();
+        private readonly List<string> _accessWarnings = new List<string>();
+        private readonly List<string> _urls = new List<string>();
+        private readonly string _overlayRoot;
+        private byte[] _latest;
+        private volatile bool _isRunning;
 
-        /// <summary>HTML 클라이언트가 연결되면 발생. 인자: 현재 연결 수</summary>
         public event Action<int> ClientConnected;
-        /// <summary>HTML 클라이언트가 연결 해제되면 발생. 인자: 현재 연결 수</summary>
         public event Action<int> ClientDisconnected;
-
-        /// <summary>서버가 수신 대기 중인 포트</summary>
         public int Port { get; }
+        public int ClientCount { get { lock (_clientsLock) return _clients.Count; } }
+        public IReadOnlyList<string> Urls => _urls;
+        public IReadOnlyList<string> AccessWarnings => _accessWarnings;
+        internal TripJournal Journal { get; set; }
 
-        public TelemetryWebSocketServer(int port = 25555) {
+        public TelemetryWebSocketServer(int port = 25555, string overlayRoot = null) {
             Port = port;
+            _overlayRoot = Path.GetFullPath(overlayRoot ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "overlay"));
         }
 
-        /// <summary>서버를 시작합니다.</summary>
-        public void Start() {
-            _isRunning = true;
-            _httpListener = new HttpListener();
-            // 관리자 권한이 있으므로 모든 인터페이스(+)에서 수신 대기 (IPv4, IPv6 문제 방지)
-            _httpListener.Prefixes.Add($"http://+:{Port}/");
-            _httpListener.Start();
-            Console.WriteLine($"[WebSocket] 서버 시작됨: http://127.0.0.1:{Port}/");
-            Task.Run(AcceptLoop);
-        }
-
-        /// <summary>서버를 종료합니다.</summary>
-        public void Stop() {
-            _isRunning = false;
-            _httpListener?.Stop();
-            lock (_clientsLock) {
-                foreach (var ws in _clients) {
-                    try { ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "서버 종료", CancellationToken.None); }
-                    catch { /* ignore */ }
-                }
-                _clients.Clear();
-            }
-        }
-
-        /// <summary>
-        /// 텔레메트리 데이터를 JSON으로 직렬화하여 모든 클라이언트에 전송합니다.
-        /// SCSSdkClientDemo.cs 의 Telemetry_Data 이벤트에서 호출하세요.
-        /// </summary>
-        public void Broadcast(SCSTelemetry data) {
-            // ─────────────────────────────────────────────────────────────────
-            // JSON 페이로드 구조 정의
-            // HTML 개발자는 이 구조를 참고하여 data.필드명 으로 접근합니다.
-            // ─────────────────────────────────────────────────────────────────
-            var payload = BuildPayload(data);
-            string json = JsonConvert.SerializeObject(payload);
-            byte[] bytes = Encoding.UTF8.GetBytes(json);
-
-            lock (_clientsLock) {
-                var deadClients = new List<WebSocket>();
-                foreach (var ws in _clients) {
-                    if (ws.State == WebSocketState.Open) {
-                        try {
-                            ws.SendAsync(new ArraySegment<byte>(bytes),
-                                WebSocketMessageType.Text, true, CancellationToken.None);
-                        } catch {
-                            deadClients.Add(ws);
-                        }
-                    } else {
-                        deadClients.Add(ws);
+        public void Start(bool allowLan = false) {
+            if (_isRunning) throw new InvalidOperationException("Server is already running.");
+            StartListener($"http://127.0.0.1:{Port}/", $"http://localhost:{Port}/");
+            _urls.Add($"http://127.0.0.1:{Port}/");
+            if (allowLan) {
+                foreach (var info in NetworkInterface.GetAllNetworkInterfaces()
+                    .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
+                    .SelectMany(adapter => adapter.GetIPProperties().UnicastAddresses)
+                    .Where(info => IsPrivateIpv4(info.Address) && info.IPv4Mask != null)
+                    .GroupBy(info => info.Address).Select(group => group.First())) {
+                    var url = $"http://{info.Address}:{Port}/";
+                    try {
+                        StartListener(url);
+                        _lan.Add(info);
+                        _urls.Add(url);
+                    } catch (HttpListenerException ex) {
+                        _accessWarnings.Add($"{url} · {ex.Message}");
                     }
                 }
-                foreach (var dead in deadClients) _clients.Remove(dead);
+                if (_lan.Count == 0 && _accessWarnings.Count == 0) _accessWarnings.Add("사용 가능한 사설 IPv4 LAN 주소가 없습니다.");
+            }
+            _isRunning = true;
+            foreach (var listener in _listeners) _ = Task.Run(() => AcceptLoop(listener));
+        }
+
+        private void StartListener(params string[] prefixes) {
+            var listener = new HttpListener();
+            try {
+                foreach (string prefix in prefixes) listener.Prefixes.Add(prefix);
+                listener.Start();
+                _listeners.Add(listener);
+            } catch {
+                listener.Close();
+                throw;
             }
         }
 
-        // ─────────────────────────────────────────────────────────────────────
-        // JSON 페이로드 빌더
-        // 아래 구조가 HTML에서 수신하는 JSON의 전체 스펙입니다.
-        // ─────────────────────────────────────────────────────────────────────
+        public void Stop() {
+            _isRunning = false;
+            foreach (var listener in _listeners) listener.Close();
+            _listeners.Clear();
+            lock (_clientsLock) {
+                foreach (var client in _clients) client.Socket.Abort();
+                _clients.Clear();
+                _latest = null;
+            }
+        }
+
+        public void Broadcast(SCSTelemetry data) => Publish(BuildPayload(data));
+
+        public void BroadcastStatus(string runningGame) => Publish(new {
+            system = new { game = runningGame, gameRunning = runningGame != null, sdkActive = false, gamePaused = false }
+        });
+
+        private void Publish(object payload) {
+            byte[] bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(payload));
+            lock (_clientsLock) {
+                if (!_isRunning) return;
+                _latest = bytes;
+                foreach (var client in _clients) client.Enqueue(bytes);
+            }
+        }
+
         private static object BuildPayload(SCSTelemetry d) {
             var truck = d.TruckValues;
             var job   = d.JobValues;
@@ -103,11 +118,18 @@ namespace SCSSdkClient.Demo {
                 // ── 1. 시스템 상태 ──────────────────────────────────────────
                 // 게임과 SDK의 연결 상태입니다. HTML 로딩 후 가장 먼저 확인하세요.
                 system = new {
+                    gameRunning = true,
                     sdkActive  = d.SdkActive,          // bool  - SDK 플러그인이 게임에 로드되어 정상 동작 중인지
                     gamePaused = d.Paused,              // bool  - 게임이 일시정지 상태인지
-                    game       = d.Game.ToString(),     // string - "ETS2" 또는 "ATS"
+                    game       = d.Game.ToString().ToUpperInvariant(),
                     dllVersion = d.DllVersion,          // uint  - 플러그인 DLL 버전
                     timestamp  = d.Timestamp,           // ulong - 텔레메트리 타임스탬프(ms). 이 값이 바뀔 때만 나머지 데이터가 갱신됩니다.
+                },
+
+                clock = new {
+                    minutes = d.CommonValues.GameTime.Value,
+                    restMinutes = d.CommonValues.NextRestStop.Value,
+                    localScale = d.CommonValues.Scale,
                 },
 
                 // ── 2. 트럭 기본 상태 ──────────────────────────────────────
@@ -342,81 +364,215 @@ namespace SCSSdkClient.Demo {
             return result;
         }
 
-        // ─── 내부: WebSocket 연결 수락 루프 ────────────────────────────────
-        private async Task AcceptLoop() {
-            while (_isRunning && _httpListener.IsListening) {
-                try {
-                    var ctx = await _httpListener.GetContextAsync();
-                    if (ctx.Request.IsWebSocketRequest) {
-                        var wsCtx = await ctx.AcceptWebSocketAsync(null);
-                        var ws = wsCtx.WebSocket;
-                        int cnt;
-                        lock (_clientsLock) { _clients.Add(ws); cnt = _clients.Count; }
-                        ClientConnected?.Invoke(cnt);
-                        _ = Task.Run(() => KeepAliveLoop(ws));
-                    } else {
-                        ServeHtmlFile(ctx);
-                    }
-                } catch (Exception ex) when (_isRunning) {
-                    Console.WriteLine($"[WebSocket] AcceptLoop 오류: {ex.Message}");
-                }
+        private static bool IsPrivateIpv4(IPAddress address) {
+            if (address.AddressFamily != AddressFamily.InterNetwork) return false;
+            byte[] bytes = address.GetAddressBytes();
+            return bytes[0] == 10 || (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+                (bytes[0] == 192 && bytes[1] == 168);
+        }
+
+        private bool AllowedRequest(HttpListenerRequest request) {
+            var remote = request.RemoteEndPoint.Address;
+            var local = request.LocalEndPoint.Address;
+            if (IPAddress.IsLoopback(remote)) {
+                return request.Url.Port == Port && (request.Url.Host == "localhost" || request.Url.Host == "127.0.0.1");
+            }
+            if (!IsPrivateIpv4(remote) || request.Url.Port != Port || request.Url.Host != local.ToString()) return false;
+            var adapter = _lan.FirstOrDefault(info => info.Address.Equals(local));
+            if (adapter == null) return false;
+            var mask = adapter.IPv4Mask.GetAddressBytes();
+            var target = local.GetAddressBytes();
+            var client = remote.GetAddressBytes();
+            return Enumerable.Range(0, mask.Length).All(i => (target[i] & mask[i]) == (client[i] & mask[i]));
+        }
+
+        private async Task AcceptLoop(HttpListener listener) {
+            while (_isRunning) {
+                HttpListenerContext context;
+                try { context = await listener.GetContextAsync().ConfigureAwait(false); }
+                catch (HttpListenerException) { break; }
+                catch (ObjectDisposedException) { break; }
+                _ = ServeRequest(context);
             }
         }
 
-        private async Task KeepAliveLoop(WebSocket ws) {
-            var buf = new byte[256];
-            while (ws.State == WebSocketState.Open) {
-                try {
-                    var result = await ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None);
-                    if (result.MessageType == WebSocketMessageType.Close) break;
-                } catch { break; }
-            }
-            int count;
-            lock (_clientsLock) { _clients.Remove(ws); count = _clients.Count; }
-            ClientDisconnected?.Invoke(count);
-        }
-
-        private static void ServeHtmlFile(HttpListenerContext ctx) {
+        private async Task ServeRequest(HttpListenerContext context) {
             try {
-                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
-                string requestPath = ctx.Request.Url.AbsolutePath;
-                if (requestPath == "/") requestPath = "/dashboard.html";
-                
-                string filePath = System.IO.Path.Combine(exeDir, "overlay", requestPath.TrimStart('/').Replace('/', '\\'));
-
-                if (System.IO.File.Exists(filePath)) {
-                    byte[] body = System.IO.File.ReadAllBytes(filePath);
-                    string ext = System.IO.Path.GetExtension(filePath).ToLower();
-                    
-                    if (ext == ".png") ctx.Response.ContentType = "image/png";
-                    else if (ext == ".js") ctx.Response.ContentType = "application/javascript";
-                    else if (ext == ".css") ctx.Response.ContentType = "text/css";
-                    else ctx.Response.ContentType = "text/html; charset=utf-8";
-                    
-                    ctx.Response.AddHeader("Access-Control-Allow-Origin", "*");
-                    ctx.Response.ContentLength64 = body.Length;
-                    ctx.Response.OutputStream.Write(body, 0, body.Length);
-                    ctx.Response.OutputStream.Close();
-                } else {
-                    if (requestPath.EndsWith(".png")) {
-                        ctx.Response.StatusCode = 404;
-                        ctx.Response.Close();
+                var request = context.Request;
+                if (!AllowedRequest(request)) { context.Response.StatusCode = 403; return; }
+                if (request.IsWebSocketRequest) {
+                    string origin = request.Headers["Origin"];
+                    if (request.Url.AbsolutePath != "/" ||
+                        (origin != null && !string.Equals(origin, request.Url.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase))) {
+                        context.Response.StatusCode = 403;
                         return;
                     }
-                    var sb = new System.Text.StringBuilder();
-                    sb.Append("<html><body style='font-family:monospace;padding:30px;background:#111;color:#eee'>");
-                    sb.Append("<h2 style='color:#f59e0b'>파일을 찾을 수 없습니다</h2>");
-                    sb.Append($"<p>아래 경로에 파일을 배치해 주세요:</p>");
-                    sb.Append($"<p style='color:#fff; background:#333; padding:10px; border-radius:5px;'>{filePath}</p>");
-                    sb.Append("</body></html>");
-                    byte[] body = Encoding.UTF8.GetBytes(sb.ToString());
-                    ctx.Response.ContentType = "text/html; charset=utf-8";
-                    ctx.Response.ContentLength64 = body.Length;
-                    ctx.Response.OutputStream.Write(body, 0, body.Length);
-                    ctx.Response.OutputStream.Close();
+                    if (ClientCount >= 32) { context.Response.StatusCode = 503; return; }
+                    var webSocket = await context.AcceptWebSocketAsync(null).ConfigureAwait(false);
+                    await HandleClient(webSocket.WebSocket).ConfigureAwait(false);
+                    return;
                 }
-            } catch {
-                try { ctx.Response.StatusCode = 500; ctx.Response.Close(); } catch { }
+                if (request.HttpMethod != "GET" && request.HttpMethod != "HEAD") {
+                    context.Response.StatusCode = 405;
+                    context.Response.AddHeader("Allow", "GET, HEAD");
+                    return;
+                }
+                context.Response.AddHeader("X-Content-Type-Options", "nosniff");
+                if (request.Url.AbsolutePath == "/api/access") {
+                    byte[] bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { urls = Urls, warnings = AccessWarnings }));
+                    await WriteResponse(context, "application/json; charset=utf-8", bytes).ConfigureAwait(false);
+                    return;
+                }
+                if (request.Url.AbsolutePath.StartsWith("/api/journal", StringComparison.Ordinal)) {
+                    await ServeJournal(context).ConfigureAwait(false);
+                    return;
+                }
+                await ServeFile(context).ConfigureAwait(false);
+            } catch (Exception ex) {
+                Console.WriteLine($"[Dashboard] {ex.Message}");
+                try { context.Response.StatusCode = 500; } catch (InvalidOperationException) { }
+            } finally {
+                try { context.Response.Close(); } catch (ObjectDisposedException) { }
+            }
+        }
+
+        private async Task HandleClient(WebSocket socket) {
+            var client = new Connection(socket);
+            int count;
+            lock (_clientsLock) {
+                if (!_isRunning || _clients.Count >= 32) { socket.Abort(); socket.Dispose(); return; }
+                _clients.Add(client);
+                if (_latest != null) client.Enqueue(_latest);
+                count = _clients.Count;
+            }
+            try {
+                ClientConnected?.Invoke(count);
+                await client.Run().ConfigureAwait(false);
+            } finally {
+                lock (_clientsLock) { _clients.Remove(client); count = _clients.Count; }
+                socket.Dispose();
+                ClientDisconnected?.Invoke(count);
+            }
+        }
+
+        private static readonly Dictionary<string, string> ContentTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
+            { ".html", "text/html; charset=utf-8" }, { ".js", "application/javascript; charset=utf-8" },
+            { ".css", "text/css; charset=utf-8" }, { ".json", "application/json; charset=utf-8" },
+            { ".png", "image/png" }, { ".txt", "text/plain; charset=utf-8" }
+        };
+
+        private async Task ServeJournal(HttpListenerContext context) {
+            var journal = Journal;
+            if (journal == null) { context.Response.StatusCode = 503; return; }
+            string path = context.Request.Url.AbsolutePath;
+            const string root = "/api/journal";
+            if (path == root + "/trips.csv" || path == root + "/events.csv") {
+                string filename = path.Substring(root.Length + 1);
+                context.Response.AddHeader("Content-Disposition", $"attachment; filename={filename}");
+                byte[] csv = Encoding.UTF8.GetBytes("\uFEFF" + journal.Export(filename == "events.csv"));
+                await WriteResponse(context, "text/csv; charset=utf-8", csv).ConfigureAwait(false);
+                return;
+            }
+            string data;
+            if (path == root) data = journal.Summary();
+            else if (path.StartsWith(root + "/trip/", StringComparison.Ordinal) &&
+                Guid.TryParseExact(path.Substring(root.Length + 6), "N", out var id)) data = journal.Detail(id.ToString("N"));
+            else data = null;
+            if (data == null) { context.Response.StatusCode = 404; return; }
+            await WriteResponse(context, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(data)).ConfigureAwait(false);
+        }
+
+        private async Task ServeFile(HttpListenerContext context) {
+            string path = Uri.UnescapeDataString(context.Request.Url.AbsolutePath);
+            if (path == "/") path = "/dashboard.html";
+            string[] segments = path.TrimStart('/').Split('/');
+            if (segments.Any(segment => segment == "." || segment == ".." || segment.EndsWith(".") ||
+                !Regex.IsMatch(segment, @"\A[A-Za-z0-9_.-]+\z")) ||
+                !ContentTypes.TryGetValue(Path.GetExtension(segments.Last()), out string type)) {
+                context.Response.StatusCode = 404;
+                return;
+            }
+            string file = _overlayRoot;
+            if (!Directory.Exists(file) || (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) {
+                context.Response.StatusCode = 404;
+                return;
+            }
+            foreach (var segment in segments) {
+                file = Path.Combine(file, segment);
+                if ((!File.Exists(file) && !Directory.Exists(file)) || (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) {
+                    context.Response.StatusCode = 404;
+                    return;
+                }
+            }
+            if (!File.Exists(file)) { context.Response.StatusCode = 404; return; }
+            using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 16384, true)) {
+                context.Response.ContentType = type;
+                context.Response.ContentLength64 = stream.Length;
+                context.Response.AddHeader("Cache-Control", type == "image/png" ? "public, max-age=86400" : "no-cache");
+                if (context.Request.HttpMethod == "GET") await stream.CopyToAsync(context.Response.OutputStream).ConfigureAwait(false);
+            }
+        }
+
+        private static async Task WriteResponse(HttpListenerContext context, string contentType, byte[] body) {
+            context.Response.ContentType = contentType;
+            context.Response.ContentLength64 = body.Length;
+            context.Response.AddHeader("Cache-Control", "no-store");
+            if (context.Request.HttpMethod == "GET") await context.Response.OutputStream.WriteAsync(body, 0, body.Length).ConfigureAwait(false);
+        }
+
+        private sealed class Connection {
+            public WebSocket Socket { get; }
+            private readonly Queue<byte[]> _frames = new Queue<byte[]>();
+            private readonly SemaphoreSlim _available = new SemaphoreSlim(0);
+
+            public Connection(WebSocket socket) { Socket = socket; }
+
+            public void Enqueue(byte[] bytes) {
+                lock (_frames) {
+                    if (_frames.Count == 8) { _frames.Dequeue(); _frames.Enqueue(bytes); return; }
+                    _frames.Enqueue(bytes);
+                    _available.Release();
+                }
+            }
+
+            public async Task Run() {
+                using (var cancellation = new CancellationTokenSource()) {
+                    var send = Send(cancellation.Token);
+                    var receive = Receive(cancellation.Token);
+                    var finished = await Task.WhenAny(send, receive).ConfigureAwait(false);
+                    if (finished == receive && receive.Status == TaskStatus.RanToCompletion && Socket.State == WebSocketState.CloseReceived) {
+                        cancellation.Cancel();
+                        try { await send.ConfigureAwait(false); } catch (OperationCanceledException) { } catch (WebSocketException) { }
+                        if (Socket.State == WebSocketState.CloseReceived) {
+                            using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(1))) {
+                                try { await Socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", deadline.Token).ConfigureAwait(false); }
+                                catch (OperationCanceledException) { } catch (WebSocketException) { }
+                            }
+                        }
+                        return;
+                    }
+                    cancellation.Cancel();
+                    Socket.Abort();
+                    try { await Task.WhenAll(send, receive).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { } catch (WebSocketException) { } catch (ObjectDisposedException) { }
+                }
+            }
+
+            private async Task Send(CancellationToken token) {
+                while (Socket.State == WebSocketState.Open) {
+                    await _available.WaitAsync(token).ConfigureAwait(false);
+                    byte[] bytes;
+                    lock (_frames) bytes = _frames.Dequeue();
+                    await Socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, token).ConfigureAwait(false);
+                }
+            }
+
+            private async Task Receive(CancellationToken token) {
+                var buffer = new ArraySegment<byte>(new byte[256]);
+                while (Socket.State == WebSocketState.Open) {
+                    var result = await Socket.ReceiveAsync(buffer, token).ConfigureAwait(false);
+                    if (result.MessageType == WebSocketMessageType.Close) return;
+                }
             }
         }
     }

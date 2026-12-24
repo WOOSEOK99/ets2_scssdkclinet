@@ -8,7 +8,7 @@ namespace SCSSdkClient.Demo {
         private readonly DashboardSettings _settings;
         private readonly FlowLayoutPanel _content;
 
-        public ServerSettingsForm(DashboardSettings settings) {
+        public ServerSettingsForm(DashboardSettings settings, bool serverRunning) {
             _settings = settings;
             Text = "서버 설정";
             ClientSize = new Size(630, 385);
@@ -24,6 +24,13 @@ namespace SCSSdkClient.Demo {
             Controls.Add(_content);
             AddLabel("배포 플러그인 · " + GameInstallation.Describe(GameInstallation.Package));
             foreach (var game in GameInstallation.Games) AddGame(game);
+            var lan = new CheckBox { Text = "같은 로컬 네트워크의 휴대폰·태블릿 접속 허용", AutoSize = true, Checked = settings.AllowLan, Enabled = !serverRunning };
+            lan.CheckedChanged += (sender, args) => Run(() => {
+                _settings.AllowLan = lan.Checked;
+                _settings.Save();
+            });
+            _content.Controls.Add(lan);
+            AddLabel(serverRunning ? "연결을 해제하면 LAN 설정을 바꿀 수 있습니다." : "LAN을 켜면 연결 시작 후 접속 주소를 확인할 수 있습니다.");
         }
 
         private Label AddLabel(string text) {

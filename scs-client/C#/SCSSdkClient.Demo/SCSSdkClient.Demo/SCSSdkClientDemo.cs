@@ -1,5 +1,7 @@
 using System;
 using System.Drawing;
+using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 using Newtonsoft.Json;
 using SCSSdkClient.Object;
@@ -11,13 +13,15 @@ namespace SCSSdkClient.Demo {
         // ── 핵심 객체 ─────────────────────────────────────────────────────
         public SCSSdkTelemetry Telemetry;
         private TelemetryWebSocketServer _wsServer;
+        private TripJournal _journal;
         private DashboardSettings _settings;
+        private volatile string _runningGame;
+        private SCSTelemetry.SpecialEvents _lastEvents;
 
         // ── 상태 추적 ─────────────────────────────────────────────────────
         private bool _connected   = false;   // 게임(공유메모리) 연결 여부
-        private bool _sdkActive   = false;   // SDK 플러그인 활성 여부
+        private volatile bool _sdkActive = false;
         private bool _gamePaused  = false;   // 게임 일시정지 여부
-        private int  _wsClients   = 0;       // 연결된 HTML 클라이언트 수
         private float _lastSpeed  = 0;
         private float _lastRpm    = 0;
         private int   _lastGear   = 0;
@@ -37,7 +41,7 @@ namespace SCSSdkClient.Demo {
                 FlatStyle = FlatStyle.Flat, ForeColor = Color.WhiteSmoke
             };
             settingsButton.Click += (sender, args) => {
-                using (var dialog = new ServerSettingsForm(_settings)) dialog.ShowDialog(this);
+                using (var dialog = new ServerSettingsForm(_settings, _connected)) dialog.ShowDialog(this);
             };
             panelTop.Controls.Add(settingsButton);
             timerUI.Start();
@@ -57,19 +61,21 @@ namespace SCSSdkClient.Demo {
                 _wsServer = new TelemetryWebSocketServer(25555);
                 _wsServer.ClientConnected    += OnWsClientConnected;
                 _wsServer.ClientDisconnected += OnWsClientDisconnected;
-                _wsServer.Start();
-                Log("WebSocket 서버 시작: ws://localhost:25555/", LogLevel.Success);
+                _wsServer.Start(_settings.AllowLan);
+                try {
+                    var path = Path.Combine(DashboardSettings.DirectoryPath, "trips.db");
+                    _journal = new TripJournal(path, message => Log(message, LogLevel.Warning));
+                    _wsServer.Journal = _journal;
+                } catch (Exception ex) { Log("운송 일지를 열 수 없습니다. " + ex.Message, LogLevel.Warning); }
+                foreach (string address in _wsServer.Urls) Log("대시보드 접속 · " + address, LogLevel.Success);
+                foreach (string warning in _wsServer.AccessWarnings) Log("LAN 주소 등록 실패 · " + warning, LogLevel.Warning);
+                if (_settings.AllowLan) Log("기기 접속 QR · http://127.0.0.1:25555/connect.html", LogLevel.Info);
+                UpdateRunningGame();
 
                 // 2. SCS 텔레메트리 연결
                 Telemetry = new SCSSdkTelemetry();
                 Telemetry.Data          += Telemetry_Data;
                 Telemetry.JobStarted    += (s, a) => Log("이벤트: 작업 시작", LogLevel.Event);
-                Telemetry.JobCancelled  += (s, a) => Log("이벤트: 작업 취소", LogLevel.Warning);
-                Telemetry.JobDelivered  += (s, a) => Log("이벤트: 배달 완료", LogLevel.Success);
-                Telemetry.Fined         += (s, a) => Log("이벤트: 벌금 부과", LogLevel.Warning);
-                Telemetry.Tollgate      += (s, a) => Log("이벤트: 톨게이트 통과", LogLevel.Event);
-                Telemetry.Ferry         += (s, a) => Log("이벤트: 페리 이용", LogLevel.Event);
-                Telemetry.Train         += (s, a) => Log("이벤트: 열차 이용", LogLevel.Event);
                 Telemetry.RefuelStart   += (s, a) => Log("이벤트: 주유 시작", LogLevel.Event);
                 Telemetry.RefuelEnd     += (s, a) => Log("이벤트: 주유 완료", LogLevel.Event);
 
@@ -89,6 +95,7 @@ namespace SCSSdkClient.Demo {
                 OpenDashboardBrowser();
 
             } catch (Exception ex) {
+                Disconnect();
                 Log($"연결 실패: {ex.Message}", LogLevel.Error);
             }
         }
@@ -137,12 +144,17 @@ namespace SCSSdkClient.Demo {
 
             try { Telemetry?.Dispose(); } catch { }
             try { _wsServer?.Stop(); } catch { }
+            try { _journal?.Dispose(); } catch (Exception ex) { Log("운송 일지 종료 오류 · " + ex.Message, LogLevel.Warning); }
+            _journal = null;
 
             Telemetry  = null;
             _wsServer  = null;
             _connected = false;
             _sdkActive = false;
-            _wsClients = 0;
+            _runningGame = null;
+            _gamePaused = false;
+            _lastSdkActiveLogged = false;
+            _lastEvents = null;
 
             if (!isClosing) {
                 btnConnect.Enabled    = true;
@@ -156,14 +168,17 @@ namespace SCSSdkClient.Demo {
         // ────────────────────────────────────────────────────────────────
 
         private void Telemetry_Data(SCSTelemetry data, bool updated) {
-            if (!updated) return;
+            string running = _runningGame;
+            bool wasActive = _sdkActive;
+            _sdkActive = data.SdkActive && (updated || wasActive) && running != null && running.Split('/').Contains(data.Game.ToString(), StringComparer.OrdinalIgnoreCase);
+            _gamePaused = _sdkActive && data.Paused;
+            if (_sdkActive) _journal?.Queue(data);
 
             // HTML 클라이언트에 브로드캐스트
-            _wsServer?.Broadcast(data);
+            if (_sdkActive && (EventsChanged(data.SpecialEventsValues) || updated || !wasActive)) _wsServer?.Broadcast(data);
+            else if (!_sdkActive && wasActive) _wsServer?.BroadcastStatus(running);
 
             // 상태 값 업데이트 (UI 스레드 아님 → 저장만)
-            _sdkActive  = data.SdkActive;
-            _gamePaused = data.Paused;
             _lastSpeed  = data.TruckValues.CurrentValues.DashboardValues.Speed.Kph;
             _lastRpm    = data.TruckValues.CurrentValues.DashboardValues.RPM;
             _lastGear   = data.TruckValues.CurrentValues.DashboardValues.GearDashboards;
@@ -171,10 +186,10 @@ namespace SCSSdkClient.Demo {
             _lastUpdateInterval = Telemetry?.UpdateInterval.ToString() ?? "-";
 
             // SDK 최초 활성화 감지 로그
-            if (data.SdkActive && !_lastSdkActiveLogged) {
+            if (_sdkActive && !_lastSdkActiveLogged) {
                 _lastSdkActiveLogged = true;
                 Log($"✅ 게임 감지! {data.Game} v{data.GameVersion} | SDK v{data.DllVersion}", LogLevel.Success);
-            } else if (!data.SdkActive && _lastSdkActiveLogged) {
+            } else if (!_sdkActive && _lastSdkActiveLogged) {
                 _lastSdkActiveLogged = false;
                 Log("⚠️ 게임 SDK 비활성화됨 (게임 종료?)", LogLevel.Warning);
             }
@@ -182,17 +197,40 @@ namespace SCSSdkClient.Demo {
 
         private bool _lastSdkActiveLogged = false;
 
+        private bool EventsChanged(SCSTelemetry.SpecialEvents current) {
+            var previous = _lastEvents;
+            _lastEvents = current;
+            if (current.JobCancelled && previous?.JobCancelled != true) Log("이벤트: 작업 취소", LogLevel.Warning);
+            if (current.JobDelivered && previous?.JobDelivered != true) Log("이벤트: 배달 완료", LogLevel.Success);
+            if (current.Fined && previous?.Fined != true) Log("이벤트: 벌금 부과", LogLevel.Warning);
+            if (current.Tollgate && previous?.Tollgate != true) Log("이벤트: 톨게이트 통과", LogLevel.Event);
+            if (current.Ferry && previous?.Ferry != true) Log("이벤트: 페리 이용", LogLevel.Event);
+            if (current.Train && previous?.Train != true) Log("이벤트: 열차 이용", LogLevel.Event);
+            return previous == null || previous.OnJob != current.OnJob || previous.JobFinished != current.JobFinished ||
+                previous.JobCancelled != current.JobCancelled || previous.JobDelivered != current.JobDelivered ||
+                previous.Fined != current.Fined || previous.Tollgate != current.Tollgate || previous.Ferry != current.Ferry ||
+                previous.Train != current.Train || previous.Refuel != current.Refuel || previous.RefuelPayed != current.RefuelPayed;
+        }
+
+        private void UpdateRunningGame() {
+            string detected = string.Join("/", GameInstallation.Games.Where(game => game.IsRunning()).Select(game => game.Id));
+            _runningGame = detected.Length > 0 ? detected : null;
+            if (!_sdkActive || _runningGame == null) {
+                _sdkActive = false;
+                _gamePaused = false;
+                _wsServer?.BroadcastStatus(_runningGame);
+            }
+        }
+
         // ────────────────────────────────────────────────────────────────
         // WebSocket 클라이언트 이벤트
         // ────────────────────────────────────────────────────────────────
 
         private void OnWsClientConnected(int count) {
-            _wsClients = count;
             Log($"🌐 HTML 클라이언트 연결됨 (현재 {count}개)", LogLevel.Success);
         }
 
         private void OnWsClientDisconnected(int count) {
-            _wsClients = count;
             Log($"🌐 HTML 클라이언트 연결 해제 (현재 {count}개)", LogLevel.Info);
         }
 
@@ -201,10 +239,12 @@ namespace SCSSdkClient.Demo {
         // ────────────────────────────────────────────────────────────────
 
         private void timerUI_Tick(object sender, EventArgs e) {
+            if (_connected) UpdateRunningGame();
+            int wsClients = _wsServer?.ClientCount ?? 0;
             // LED 상태 업데이트
             SetLed(panelSdkLight,    lblSdkLight,    _connected && _sdkActive,  "SDK 플러그인 활성",     "SDK 플러그인 비활성");
-            SetLed(panelGameLight,   lblGameLight,   _connected,                "게임 연결됨",           "게임 미연결");
-            SetLed(panelWsLight,     lblWsLight,     _wsServer != null,         "WebSocket 실행 중",     "WebSocket 중지됨");
+            SetLed(panelGameLight,   lblGameLight,   _runningGame != null,     "게임 실행 중",         "게임 미실행");
+            SetLed(panelWsLight,     lblWsLight,     wsClients > 0,            "WebSocket 연결됨",     _wsServer != null ? "브라우저 대기" : "WebSocket 중지됨");
             SetLed(panelPausedLight, lblPausedLight, _gamePaused,               "일시정지",              "실행 중",
                    pauseColor: Color.FromArgb(210, 153, 34));   // 일시정지는 노란색
 
@@ -218,14 +258,14 @@ namespace SCSSdkClient.Demo {
                 lblStatRpm.Text         = $"RPM:  {_lastRpm:F0}";
                 lblStatGear.Text        = $"기어:  {gearStr}";
                 lblStatFuel.Text        = $"연료:  {_lastFuel:F0} L";
-                lblStatClients.Text     = $"HTML 클라이언트:  {_wsClients} 개";
+                lblStatClients.Text     = $"HTML 클라이언트:  {wsClients} 개";
                 lblStatUpdateRate.Text  = $"갱신 주기:  {_lastUpdateInterval} ms";
             } else {
                 lblStatSpeed.Text      = "속도:  -";
                 lblStatRpm.Text        = "RPM:  -";
                 lblStatGear.Text       = "기어:  -";
                 lblStatFuel.Text       = "연료:  -";
-                lblStatClients.Text    = $"HTML 클라이언트:  {_wsClients} 개";
+                lblStatClients.Text    = $"HTML 클라이언트:  {wsClients} 개";
                 lblStatUpdateRate.Text = "갱신 주기:  -";
             }
         }
@@ -252,7 +292,7 @@ namespace SCSSdkClient.Demo {
         private void Log(string message, LogLevel level = LogLevel.Info) {
             if (rtbLog.IsDisposed) return;
             if (rtbLog.InvokeRequired) {
-                try { rtbLog.Invoke(new Action(() => Log(message, level))); } catch { }
+                try { rtbLog.BeginInvoke(new Action(() => Log(message, level))); } catch (InvalidOperationException) { }
                 return;
             }
 

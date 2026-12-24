@@ -4,12 +4,7 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- 
-          requireAdministrator : 반드시 관리자 권한으로 실행 (HttpListener 사용에 필요)
-          asInvoker            : 일반 권한 실행
-          highestAvailable     : 가능한 최고 권한
-        -->
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false"/>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
       </requestedPrivileges>
     </security>
   </trustInfo>
