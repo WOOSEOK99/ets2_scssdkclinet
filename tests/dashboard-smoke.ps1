@@ -173,13 +173,114 @@ try {
     Assert (@($statuses | Where-Object status -eq 'interrupted').Count -eq 1) 'interrupted trip'
     Assert (@($statuses | Where-Object cancellationCost -eq 91).Count -eq 1) 'cancelled trip'
 
+    $mapsRoot = Join-Path $temp 'maps'
+    $mapMgrType = $app.GetType('SCSSdkClient.Demo.MapManager', $true)
+    $settingsType = $app.GetType('SCSSdkClient.Demo.DashboardSettings', $true)
+    $mapCtor = $mapMgrType.GetConstructor($privateMethods -bor [Reflection.BindingFlags]'Public', $null, [type[]]@($settingsType, [string], [string], [string]), $null)
+    $mapMgr = $mapCtor.Invoke([object[]]@($null, $mapsRoot.PSObject.BaseObject, $Overlay.PSObject.BaseObject, 'missing-generator.exe'))
+    $routerType = $app.GetType('SCSSdkClient.Demo.RoadRouter', $true)
+    $routerCtor = $routerType.GetConstructor($privateMethods -bor [Reflection.BindingFlags]'Public', $null, [type[]]@($mapMgrType), $null)
+    $router = $routerCtor.Invoke([object[]]@($mapMgr))
+
+    # MapManager backup/restore & builtin fallback checks
+    $staging1 = Join-Path $temp 'stage-v1'
+    New-Item -ItemType Directory -Path (Join-Path $staging1 'tiles/0/0') -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $staging1 'metadata.json'), '{"schemaVersion":2,"source":"generated","game":"ETS2","gameVersion":"1.0","hasRoadGraph":false}')
+    [IO.File]::WriteAllText((Join-Path $staging1 'cities.json'), '{"source":"generated","game":"ETS2","cities":[]}')
+    [IO.File]::WriteAllText((Join-Path $staging1 'tiles/0/0/0.png'), 'png1')
+    $mapMgr.PromoteStaging('ETS2', $staging1)
+    $staging2 = Join-Path $temp 'stage-v2'
+    New-Item -ItemType Directory -Path (Join-Path $staging2 'tiles/0/0') -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $staging2 'metadata.json'), '{"schemaVersion":2,"source":"generated","game":"ETS2","gameVersion":"2.0","hasRoadGraph":false}')
+    [IO.File]::WriteAllText((Join-Path $staging2 'cities.json'), '{"source":"generated","game":"ETS2","cities":[]}')
+    [IO.File]::WriteAllText((Join-Path $staging2 'tiles/0/0/0.png'), 'png2')
+    $mapMgr.PromoteStaging('ETS2', $staging2)
+    Assert (($mapMgr.ReadGeneratedMetadata('ETS2')).gameVersion -eq '2.0') 'MapManager promote v2'
+    $mapMgr.RestoreBackup('ETS2')
+    Assert (($mapMgr.ReadGeneratedMetadata('ETS2')).gameVersion -eq '1.0') 'MapManager restore v1'
+
+    # Synthetic road graph tests (no_graph, highway vs shortest, one-way, ferry, waypoints, unreachable)
+    $pts2 = [Collections.Generic.List[ValueTuple[double, double]]]::new()
+    $pts2.Add([ValueTuple[double, double]]::new(0, 0))
+    $pts2.Add([ValueTuple[double, double]]::new(1000, 0))
+    Assert (($router.Route('ETS2', $pts2, 'highway', $null) | ConvertFrom-Json).reason -eq 'no_graph') 'no_graph refusal'
+
+    $synthDir = $mapMgr.CurrentDir('ETS2')
+    $synthGraph = @'
+{
+  "schemaVersion": 1, "game": "ETS2", "gameVersion": "synth",
+  "nodes": [
+    [0, 0, 0],
+    [1000, 0, 0],
+    [2000, 0, 0],
+    [1000, 600, 0],
+    [3000, 0, 0],
+    [9000, 9000, 0]
+  ],
+  "edges": [
+    [0, 1, 1000, 0, 0, 45, 80],
+    [1, 2, 1000, 0, 0, 45, 80],
+    [0, 3, 1200, 2, 0, 90, 48],
+    [3, 2, 1200, 2, 0, 90, 48],
+    [2, 4, 1500, 1, 1, 40, 135]
+  ]
+}
+'@
+    [IO.File]::WriteAllText((Join-Path $synthDir 'road-graph.json'), $synthGraph)
+    $ptsShort = [Collections.Generic.List[ValueTuple[double, double]]]::new()
+    $ptsShort.Add([ValueTuple[double, double]]::new(0, 0))
+    $ptsShort.Add([ValueTuple[double, double]]::new(2000, 0))
+    $rShort = $router.Route('ETS2', $ptsShort, 'shortest', $null) | ConvertFrom-Json
+    $rHw = $router.Route('ETS2', $ptsShort, 'highway', $null) | ConvertFrom-Json
+    Assert ($rShort.ok -and $rShort.totalDistanceM -eq 2000) 'shortest picks direct local road'
+    Assert ($rHw.ok -and $rHw.totalDistanceM -eq 2400) 'highway prefers faster motorway'
+    # One-way check (reverse 2 -> 0 must be unreachable)
+    $ptsRev = [Collections.Generic.List[ValueTuple[double, double]]]::new()
+    $ptsRev.Add([ValueTuple[double, double]]::new(2000, 0))
+    $ptsRev.Add([ValueTuple[double, double]]::new(0, 0))
+    Assert (($router.Route('ETS2', $ptsRev, 'shortest', $null) | ConvertFrom-Json).reason -eq 'unreachable') 'one-way enforced'
+    # Ferry transfer check (0 -> 4)
+    $ptsFerry = [Collections.Generic.List[ValueTuple[double, double]]]::new()
+    $ptsFerry.Add([ValueTuple[double, double]]::new(0, 0))
+    $ptsFerry.Add([ValueTuple[double, double]]::new(3000, 0))
+    $rFerry = $router.Route('ETS2', $ptsFerry, 'highway', $null) | ConvertFrom-Json
+    Assert ($rFerry.ok -and $rFerry.ferryCount -eq 1) 'ferry transfer included'
+    # Multi-waypoint check (0 -> 1 -> 2)
+    $ptsWp = [Collections.Generic.List[ValueTuple[double, double]]]::new()
+    $ptsWp.Add([ValueTuple[double, double]]::new(0, 0))
+    $ptsWp.Add([ValueTuple[double, double]]::new(1000, 0))
+    $ptsWp.Add([ValueTuple[double, double]]::new(2000, 0))
+    $rWp = $router.Route('ETS2', $ptsWp, 'highway', $null) | ConvertFrom-Json
+    Assert ($rWp.ok -and $rWp.legs.Count -eq 2) 'multi-waypoint route'
+    # Disconnected node check (0 -> 5)
+    $ptsIso = [Collections.Generic.List[ValueTuple[double, double]]]::new()
+    $ptsIso.Add([ValueTuple[double, double]]::new(0, 0))
+    $ptsIso.Add([ValueTuple[double, double]]::new(9000, 9000))
+    Assert (($router.Route('ETS2', $ptsIso, 'highway', $null) | ConvertFrom-Json).reason -eq 'unreachable') 'unreachable refusal'
+
+    # Clean up temp maps for browser test so existing builtin ETS2 1.48 fallback is exercised
+    $browserMapsRoot = Join-Path $temp 'browser-maps'
+    $browserMapMgr = $mapCtor.Invoke([object[]]@($null, $browserMapsRoot.PSObject.BaseObject, $Overlay.PSObject.BaseObject, 'missing-generator.exe'))
+    $browserRouter = $routerCtor.Invoke([object[]]@($browserMapMgr))
+
     $serverType = $app.GetType('SCSSdkClient.Demo.TelemetryWebSocketServer', $true)
     $server = [Activator]::CreateInstance($serverType, [object[]]@($TestPort, $Overlay.PSObject.BaseObject))
     $serverType.GetProperty('Journal', $privateMethods).SetValue($server, $journal.PSObject.BaseObject, $null)
+    $serverType.GetProperty('Maps', $privateMethods).SetValue($server, $browserMapMgr.PSObject.BaseObject, $null)
+    $serverType.GetProperty('Router', $privateMethods).SetValue($server, $browserRouter.PSObject.BaseObject, $null)
     $server.Start($false)
     $url = "http://127.0.0.1:$TestPort"
     $api = Invoke-RestMethod -Uri "$url/api/journal" -TimeoutSec 5
     Assert ($api.trips.Count -eq 3) 'HTTP journal'
+    $metaApi = Invoke-RestMethod -Uri "$url/api/maps/ets2/metadata" -TimeoutSec 5
+    Assert ($metaApi.source -eq 'builtin' -and $metaApi.gameVersion -eq '1.48') 'HTTP builtin map metadata'
+    $citiesApi = Invoke-RestMethod -Uri "$url/api/maps/ets2/cities" -TimeoutSec 5
+    Assert ($citiesApi.cities.Count -gt 50) 'HTTP builtin cities'
+    $poisApi = Invoke-RestMethod -Uri "$url/api/maps/ets2/pois" -TimeoutSec 5
+    Assert ($poisApi.source -eq 'builtin' -and $poisApi.facilities.Count -eq 0) 'HTTP builtin POI honesty'
+    $routeApi = Invoke-RestMethod -Uri "$url/api/nav/route?game=ETS2&from=0,0&to=100,100" -TimeoutSec 5
+    Assert (!$routeApi.ok -and $routeApi.reason -eq 'no_graph') 'HTTP no_graph refusal'
+    Write-Host 'PASS: MapManager backup/restore, builtin fallback API, and synthetic A* routing checks.'
     $page = Invoke-WebRequest -UseBasicParsing "$url/" -TimeoutSec 5
     Assert ($page.Content.Contains('layout-open')) 'HTTP dashboard'
     $tile = Invoke-WebRequest -UseBasicParsing "$url/map/maps/ats/tiles/0/0_0.png" -Method Head -TimeoutSec 5

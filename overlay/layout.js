@@ -5,7 +5,7 @@
     const sizes = { wide: 12, landscape: 12, compact: 6, tabletPortrait: 8, portrait: 4 };
     const desktopProfiles = {
         instruments: { cluster: [0, 0, 8, 7], fuel: [8, 0, 4, 4], controls: [8, 4, 4, 3], warnings: [0, 7, 12, 3] },
-        navigation: { nav: [0, 0, 9, 10], speed: [9, 0, 3, 3], limit: [9, 3, 3, 2], remaining: [9, 5, 3, 2], eta: [9, 7, 3, 3] }
+        navigation: { nav: [0, 0, 9, 10], speed: [9, 0, 3, 2], limit: [9, 2, 3, 2], 'nav-turn': [9, 4, 3, 2], 'nav-eta': [9, 6, 3, 2], 'nav-route': [9, 8, 3, 2] }
     };
     const legacy = [
         ['cluster', '주행 클러스터', [0, 0, 5, 6], 4, 5],
@@ -98,7 +98,7 @@
 
     function defaultLayout(kind, columns) {
         const ids = kind === 'instruments' ? ['cluster', 'fuel', 'controls', 'warnings']
-            : kind === 'navigation' ? ['nav', 'speed', 'limit', 'remaining', 'eta'] : legacy.map(([id]) => id);
+            : kind === 'navigation' ? ['nav', 'speed', 'limit', 'nav-turn', 'nav-eta', 'nav-route'] : legacy.map(([id]) => id);
         let y = 0;
         return ids.map(id => {
             const original = legacy.find(([key]) => key === id);

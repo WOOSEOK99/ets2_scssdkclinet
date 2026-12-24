@@ -673,21 +673,74 @@
                     <button id="map-track-btn" class="btn-settings" type="button" aria-pressed="true">추적 중</button>
                     <button id="map-zoom-in" class="btn-settings" type="button" aria-label="지도 확대">+</button>
                     <button id="map-zoom-out" class="btn-settings" type="button" aria-label="지도 축소">−</button>
-                    <button id="map-clear-trail" class="btn-settings" type="button">경로 초기화</button>
+                    <button id="map-clear-trail" class="btn-settings" type="button">궤적 초기화</button>
+                    <button id="nav-drawer-toggle" class="btn-settings" type="button" aria-expanded="false">검색·경로</button>
+                    <select id="nav-route-mode" class="btn-settings" aria-label="경로 옵션">
+                        <option value="highway">고속도로 우선</option>
+                        <option value="shortest">최단거리</option>
+                    </select>
+                    <button id="nav-guide-toggle" class="btn-settings" type="button" disabled>안내 시작</button>
+                </div>
+                <div id="nav-turn-banner" class="nav-turn-banner" hidden>
+                    <span id="nav-turn-icon" class="nav-turn-icon">↑</span>
+                    <span id="nav-turn-text">—</span>
+                    <span id="nav-turn-dist" class="nav-turn-dist">—</span>
+                </div>
+                <div id="nav-drawer" class="nav-drawer" hidden>
+                    <div id="nav-cargo-card" class="nav-cargo-card" hidden>
+                        <div class="nav-cargo-row">
+                            <span id="nav-cargo-label">화물 목적지</span>
+                            <button id="nav-cargo-go" class="btn-settings" type="button">목적지 설정</button>
+                        </div>
+                        <label class="nav-inline-check"><input type="checkbox" id="nav-auto-cargo"> 화물 목적지 자동 경로 설정</label>
+                    </div>
+                    <div class="nav-search-row">
+                        <input id="nav-search-input" type="search" placeholder="도시, 국가, 회사, 시설 검색…" autocomplete="off">
+                        <button id="nav-search-clear" class="btn-settings" type="button">지우기</button>
+                    </div>
+                    <div class="nav-nearest-row">
+                        <span>가까운 시설:</span>
+                        <button type="button" class="btn-settings nav-near-btn" data-near="fuel">주유소</button>
+                        <button type="button" class="btn-settings nav-near-btn" data-near="rest">휴게소</button>
+                        <button type="button" class="btn-settings nav-near-btn" data-near="service">정비소</button>
+                        <button type="button" class="btn-settings nav-near-btn" data-near="garage">차고</button>
+                        <button type="button" class="btn-settings nav-near-btn" data-near="ferry_train">페리·열차</button>
+                    </div>
+                    <div id="nav-poi-notice" class="nav-poi-notice" hidden></div>
+                    <div id="nav-search-results" class="nav-search-results"></div>
+                    <div class="nav-poi-filters" id="nav-poi-filters" aria-label="POI 표시 필터"></div>
+                    <div class="nav-waypoints-box">
+                        <div class="nav-cargo-row">
+                            <span id="nav-route-status">경로 미설정</span>
+                            <button id="nav-route-clear" class="btn-settings" type="button">경로 삭제</button>
+                        </div>
+                        <div id="nav-waypoints-list" class="nav-waypoints-list"></div>
+                    </div>
                 </div>
                 <div id="ets2map">
                     <div id="map-availability">게임 연결 대기</div>
                 </div>
-                <!-- 하단 정보 -->
+                <div id="nav-click-bar" class="nav-click-bar" hidden>
+                    <span id="nav-click-label">—</span>
+                    <button id="nav-click-dest" class="btn-settings" type="button">목적지</button>
+                    <button id="nav-click-wp" class="btn-settings" type="button">경유지</button>
+                    <button id="nav-click-pan" class="btn-settings" type="button">이동</button>
+                    <button id="nav-click-close" class="btn-settings" type="button">닫기</button>
+                </div>
+                <!-- 하단 정보 (게임 SDK GPS vs 자체 경로 구분 표시) -->
                 <div class="nav-grid">
                     <div id="speed-limit-container">
                         <div class="speed-limit-none">제한 없음</div>
                     </div>
                     <div class="nav-info">
-                        <div class="info-row"><span>남은 거리</span><span id="nav-distance"
+                        <div class="info-row"><span>게임 GPS 거리</span><span id="nav-distance"
                                 style="font-weight: bold; color: var(--accent-blue);">0 km</span></div>
-                        <div class="info-row"><span>예상 시간</span><span id="nav-time"
+                        <div class="info-row"><span>게임 GPS 시간</span><span id="nav-time"
                                 style="font-weight: bold;">0분</span></div>
+                        <div class="info-row nav-self-row"><span>자체 경로</span><span id="nav-self-distance"
+                                style="font-weight: bold; color: #c084fc;">—</span></div>
+                        <div class="info-row nav-self-row"><span>자체 ETA</span><span id="nav-self-time"
+                                style="font-weight: bold; color: #c084fc;">—</span></div>
                     </div>
                 </div>
             </div>
@@ -858,6 +911,15 @@
         <p id="layout-message" role="status"></p>
         <details open><summary>위젯</summary><div id="widget-settings"></div></details>
         <details><summary>스마트 경고</summary><div id="smart-warning-settings"></div></details>
+        <details id="map-manage-details"><summary>지도 관리</summary>
+            <div id="map-manage-status" class="map-manage-status">지도 상태를 확인하는 중…</div>
+            <div class="map-manage-progress-wrap">
+                <progress id="map-manage-progress" max="100" value="0"></progress>
+                <span id="map-manage-job-text">대기 중</span>
+                <button id="map-manage-cancel" type="button" class="btn-settings" disabled>생성 취소</button>
+            </div>
+            <p class="journal-note">생성·복구 제어는 로컬 PC(127.0.0.1/localhost) 접속에서만 허용됩니다. 생성된 지도는 배포 폴더와 분리된 사용자 캐시 폴더에 저장됩니다.</p>
+        </details>
         <div class="settings-actions">
             <button id="dashboard-fullscreen" type="button" class="btn-settings">전체 화면</button>
             <a href="/connect.html" class="btn-settings" target="_blank" rel="noopener">기기 접속 QR</a>
@@ -868,6 +930,8 @@
     <script src="/journal.js"></script>
     <script src="/metrics.js"></script>
     <script src="/layout.js"></script>
+    <script src="/nav-poi.js"></script>
+    <script src="/nav-guidance.js"></script>
     <script src="/navigation.js"></script>
     <script>
         // --- 헬퍼 함수 ---

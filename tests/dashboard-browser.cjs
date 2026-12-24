@@ -129,6 +129,19 @@ async function test() {
     await evaluate("const atsFixture = structuredClone(testFrame); atsFixture.system.game = 'ATS'; atsFixture.truck.position.x = -50000; updateUI(atsFixture);");
     await wait(() => evaluate("document.getElementById('map-version').textContent.startsWith('ATS')"), 'ATS map failed');
 
+    // Verify NAV 3-5 drawer, search, builtin honesty notice, GPS vs self route fields, and independent widgets
+    await evaluate("document.getElementById('nav-drawer-toggle').click();");
+    assert.equal(await evaluate("document.getElementById('nav-drawer').hidden"), false);
+    assert.match(await evaluate("document.getElementById('nav-poi-notice').textContent"), /내장 지도/);
+    await evaluate("const s = document.getElementById('nav-search-input'); s.value = 'bakersfield'; s.dispatchEvent(new Event('input'));");
+    await wait(() => evaluate("document.getElementById('nav-search-results').textContent.includes('Bakersfield')"), 'City search failed');
+    assert.ok(await evaluate("!!document.getElementById('nav-self-distance') && !!document.getElementById('nav-distance')"));
+    await evaluate("document.getElementById('layout-open').click(); for (const t of ['다음 방향 안내','자체 경로 도착 예정','경로 정보']) { const r = [...document.querySelectorAll('.widget-setting')].find(el => el.querySelector('strong').textContent === t); if (r && r.querySelector('button')?.textContent === '추가') r.querySelector('button').click(); } document.getElementById('layout-close').click();");
+    await evaluate("document.dispatchEvent(new CustomEvent('dashboardguidance', { detail: { status: 'guiding', remainingM: 12500, remainingSec: 900, ferryCount: 1, trainCount: 0, destinationLabel: 'Hamburg', nextManeuver: { type: 'right', label: '우회전' }, nextManeuverDistM: 350 } }));");
+    assert.match(await evaluate("document.querySelector('#panel-nav-turn .widget-reading').textContent"), /우회전/);
+    assert.match(await evaluate("document.getElementById('panel-nav-route').textContent"), /Hamburg/);
+    await evaluate("document.getElementById('nav-drawer-toggle').click();");
+
     await call('Emulation.setDeviceMetricsOverride', { width: 412, height: 860, deviceScaleFactor: 1, mobile: true,
         screenOrientation: { angle: 0, type: 'portraitPrimary' } });
     await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });

@@ -9,6 +9,7 @@
     let previousGame;
     let damageUntil = 0;
     let lastData;
+    let lastGuidance = null;
 
     const isNumber = Number.isFinite;
     const value = (n, unit = '', digits = 0) => isNumber(n) ? n.toFixed(digits) + unit : '—';
@@ -113,6 +114,35 @@
             return [result?.join('\n\n') || '연결된 트레일러 없음'];
         } });
         metric('smart', '스마트 경고', [''], () => [[...activeWarnings].map(id => labels[id]).join(' · ') || '경고 없음']);
+        metric('nav-turn', '다음 방향 안내', [''], () => {
+            const g = lastGuidance;
+            if (!g || g.status === 'idle') return ['안내 대기'];
+            if (g.status === 'arrived') return ['🏁 목적지 도착'];
+            const icon = window.NavGuidance ? (window.NavGuidance.TURN_ICONS[g.nextManeuver?.type] || '') : '';
+            const dist = window.NavGuidance ? window.NavGuidance.formatDist(g.nextManeuverDistM) : '—';
+            if (g.nextManeuver) return [`${icon} ${g.nextManeuver.label} (${dist})`];
+            return [`목적지까지 ${window.NavGuidance ? window.NavGuidance.formatDist(g.remainingM) : '—'}`];
+        }, { minW: 3, minH: 2 });
+        metric('nav-eta', '자체 경로 도착 예정', ['남은 시간', '게임 시각 추정', 'GPS 대비'], d => {
+            const g = lastGuidance;
+            if (!g || g.status === 'idle' || !Number.isFinite(g.remainingSec)) return [];
+            const min = g.remainingSec / 60;
+            const gpsSec = d.navigation?.timeRemainingSec;
+            let delta = '—';
+            if (Number.isFinite(gpsSec) && gpsSec > 0) {
+                const diffMin = Math.round((g.remainingSec - gpsSec) / 60);
+                delta = diffMin === 0 ? '동일' : (diffMin > 0 ? `+${diffMin}분` : `${diffMin}분`);
+            }
+            return [duration(min), gameTime(d.clock?.minutes + min), delta];
+        }, { minW: 3, minH: 2 });
+        metric('nav-route', '경로 정보', ['상태', '목적지', '자체 남은 거리', '페리 / 열차'], () => {
+            const g = lastGuidance;
+            if (!g || g.status === 'idle') return ['대기', '—', '—', '—'];
+            const statusText = g.status === 'arrived' ? '도착' : g.status === 'off_route' ? '경로 이탈 · 재탐색' : '안내 중';
+            const distText = window.NavGuidance ? window.NavGuidance.formatDist(g.remainingM) : '—';
+            const transfer = `페리 ${g.ferryCount || 0} · 열차 ${g.trainCount || 0}`;
+            return [statusText, g.destinationLabel || '—', distText, transfer];
+        }, { minW: 3, minH: 2 });
         window.DashboardJournal?.register(add);
     }
 
@@ -151,9 +181,11 @@
 
     function display() {
         const online = lastData?.system.sdkActive;
+        const navIds = new Set(['nav-turn', 'nav-eta', 'nav-route']);
         for (const [id, entry] of rows) {
             const options = window.DashboardLayout.options(id);
-            const values = online && options.visible ? entry.getters(lastData, options) : [];
+            const active = navIds.has(id) ? (options.visible && (online || (lastGuidance && lastGuidance.status !== 'idle'))) : (online && options.visible);
+            const values = active ? entry.getters(lastData || { truck: {}, job: {}, navigation: {}, clock: {}, system: {} }, options) : [];
             entry.readings.forEach((node, index) => {
                 const text = String(values[index] ?? '—') || '—';
                 if (node.textContent !== text) node.textContent = text;
@@ -169,5 +201,9 @@
     }
 
     document.addEventListener('dashboardlayout', display);
+    document.addEventListener('dashboardguidance', ev => {
+        lastGuidance = ev.detail || null;
+        display();
+    });
     window.DashboardMetrics = { register, update, warningLabels: labels };
 })();
