@@ -98,6 +98,8 @@ ets2_scssdkclinet/
 `release/` 폴더에서 `ETS2_Telemetry_Server.exe`를 실행합니다.
 
 - **연결 시작**을 누르면 `http://127.0.0.1:25555/`의 대시보드가 열립니다. 게임 실행 여부, SDK 수신 여부와 브라우저 WebSocket 연결을 별도로 확인할 수 있습니다.
+- 서버는 시작 시 URL 예약을 확인하고, `127.0.0.1`과 `localhost` 모두에서 대시보드가 HTTP 200으로 응답하면 브라우저를 엽니다.
+- 권한 오류가 발생하면 **URL 권한 해결**에서 **예**를 선택하세요. 설정 작업에만 관리자 권한을 요청하며 기존 계정의 권한을 유지합니다. `http://+:25555/` 예약을 제거할 때는 별도 확인을 받고 복구 명령을 관리자 계정의 `%LOCALAPPDATA%\ETS2-urlacl-*.txt`에 저장합니다.
 - 서버를 먼저 실행한 뒤 게임을 시작하는 것을 권장합니다.
 - 서버 창을 닫으면 연결이 종료됩니다.
 
@@ -286,6 +288,8 @@ Close the game and use **Server Settings (서버 설정)** to find your Steam in
 Run `ETS2_Telemetry_Server.exe` from the `release/` folder.
 
 - Click **Connect (연결 시작)** to open `http://127.0.0.1:25555/`. The game process, SDK and browser connection have separate indicators.
+- The server checks URL reservations at startup and opens the browser after both `127.0.0.1` and `localhost` return the dashboard with HTTP 200.
+- For a permission error, choose **Yes** in **URL 권한 해결**. Only the repair requires administrator approval. It preserves existing account permissions and asks separately before removing `http://+:25555/`. Recovery commands are saved in the administrator's `%LOCALAPPDATA%\ETS2-urlacl-*.txt`.
 - It is recommended to start the server **before** launching the game.
 - Closing the server window stops the connections.
 

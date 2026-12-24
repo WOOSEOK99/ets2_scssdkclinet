@@ -28,6 +28,9 @@ namespace SCSSdkClient.Demo {
         private readonly List<string> _accessWarnings = new List<string>();
         private readonly List<string> _urls = new List<string>();
         private readonly string _overlayRoot;
+        private readonly string _instanceId = Guid.NewGuid().ToString("N");
+        private string Loopback => $"http://127.0.0.1:{Port}/";
+        private string Localhost => $"http://localhost:{Port}/";
         private byte[] _latest;
         private volatile bool _isRunning;
 
@@ -46,8 +49,8 @@ namespace SCSSdkClient.Demo {
 
         public void Start(bool allowLan = false) {
             if (_isRunning) throw new InvalidOperationException("Server is already running.");
-            StartListener($"http://127.0.0.1:{Port}/", $"http://localhost:{Port}/");
-            _urls.Add($"http://127.0.0.1:{Port}/");
+            StartListener(Loopback, Localhost);
+            _urls.Add(Loopback);
             if (allowLan) {
                 foreach (var info in NetworkInterface.GetAllNetworkInterfaces()
                     .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
@@ -60,13 +63,31 @@ namespace SCSSdkClient.Demo {
                         _lan.Add(info);
                         _urls.Add(url);
                     } catch (HttpListenerException ex) {
-                        _accessWarnings.Add($"{url} · {ex.Message}");
+                        _accessWarnings.Add(ex.NativeErrorCode == 5
+                            ? $"{url} · 권한이 없습니다. 관리자에게 이 사설 IP의 URL 예약을 요청하세요."
+                            : $"{url} · 등록 실패 ({ex.NativeErrorCode}). 다른 서버의 사용 여부를 확인하세요.");
                     }
                 }
                 if (_lan.Count == 0 && _accessWarnings.Count == 0) _accessWarnings.Add("사용 가능한 사설 IPv4 LAN 주소가 없습니다.");
             }
             _isRunning = true;
             foreach (var listener in _listeners) _ = Task.Run(() => AcceptLoop(listener));
+        }
+
+        internal void VerifyDashboard() {
+            foreach (string url in new[] { Loopback, Localhost }) {
+                var request = (HttpWebRequest)WebRequest.Create(url);
+                request.Proxy = null;
+                request.AllowAutoRedirect = false;
+                request.Timeout = request.ReadWriteTimeout = 4000;
+                using (var response = (HttpWebResponse)request.GetResponse()) {
+                    if (response.StatusCode != HttpStatusCode.OK ||
+                        response.Headers["X-ETS2-Instance"] != _instanceId ||
+                        !response.ContentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase) ||
+                        response.GetResponseStream().ReadByte() == -1)
+                        throw new InvalidOperationException($"{url}에서 대시보드 응답을 확인할 수 없습니다. 다른 서버와 overlay 폴더를 확인하세요.");
+                }
+            }
         }
 
         private void StartListener(params string[] prefixes) {
@@ -418,6 +439,8 @@ namespace SCSSdkClient.Demo {
                     return;
                 }
                 context.Response.AddHeader("X-Content-Type-Options", "nosniff");
+                if (request.Url.AbsolutePath == "/" && IPAddress.IsLoopback(request.RemoteEndPoint.Address))
+                    context.Response.AddHeader("X-ETS2-Instance", _instanceId);
                 if (request.Url.AbsolutePath == "/api/access") {
                     byte[] bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { urls = Urls, warnings = AccessWarnings }));
                     await WriteResponse(context, "application/json; charset=utf-8", bytes).ConfigureAwait(false);

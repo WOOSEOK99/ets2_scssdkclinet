@@ -1,7 +1,10 @@
 using System;
+using System.ComponentModel;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Newtonsoft.Json;
 using SCSSdkClient.Object;
@@ -44,24 +47,40 @@ namespace SCSSdkClient.Demo {
                 using (var dialog = new ServerSettingsForm(_settings, _connected)) dialog.ShowDialog(this);
             };
             panelTop.Controls.Add(settingsButton);
+            btnOpenDashboard.Enabled = false;
             timerUI.Start();
             Log("앱 시작됨. '연결 시작' 버튼을 눌러 게임 텔레메트리 수신을 시작하세요.", LogLevel.Info);
             Log($"WebSocket 서버 주소: ws://localhost:25555/", LogLevel.Info);
+            CheckReservations(true);
         }
 
         // ────────────────────────────────────────────────────────────────
         // 버튼 이벤트
         // ────────────────────────────────────────────────────────────────
 
-        private void btnConnect_Click(object sender, EventArgs e) {
-            if (_connected) return;
-
+        private bool? CheckReservations(bool announce = false) {
             try {
-                // 1. WebSocket 서버 시작
-                _wsServer = new TelemetryWebSocketServer(25555);
-                _wsServer.ClientConnected    += OnWsClientConnected;
-                _wsServer.ClientDisconnected += OnWsClientDisconnected;
-                _wsServer.Start(_settings.AllowLan);
+                using (var reservations = new UrlReservations()) {
+                    bool wildcard = reservations.Read(UrlReservations.Wildcard) != null;
+                    if (!announce) return wildcard;
+                    bool loopback = reservations.Read(UrlReservations.Loopback) != null;
+                    bool localhost = reservations.Read(UrlReservations.Localhost) != null;
+                    if (wildcard) Log("http://+:25555/ 예약이 로컬 주소와 충돌할 수 있습니다.", LogLevel.Warning);
+                    if (!loopback || !localhost)
+                        Log("로컬 URL 예약이 일부 없습니다. 연결 시 현재 계정의 권한을 확인합니다.", LogLevel.Warning);
+                    else if (!wildcard) Log("127.0.0.1과 localhost의 URL 예약을 확인했습니다.", LogLevel.Info);
+                    return wildcard;
+                }
+            } catch (Win32Exception ex) {
+                Log($"URL 예약 조회 실패 ({ex.NativeErrorCode}). 연결 시 실제 HTTP 응답을 확인합니다.", LogLevel.Warning);
+                return null;
+            }
+        }
+
+        private async void btnConnect_Click(object sender, EventArgs e) {
+            if (_connected || _wsServer != null) return;
+            if (!await StartVerifiedServerAsync()) return;
+            try {
                 try {
                     var path = Path.Combine(DashboardSettings.DirectoryPath, "trips.db");
                     _journal = new TripJournal(path, message => Log(message, LogLevel.Warning));
@@ -72,7 +91,7 @@ namespace SCSSdkClient.Demo {
                 if (_settings.AllowLan) Log("기기 접속 QR · http://127.0.0.1:25555/connect.html", LogLevel.Info);
                 UpdateRunningGame();
 
-                // 2. SCS 텔레메트리 연결
+                // SCS 텔레메트리 연결
                 Telemetry = new SCSSdkTelemetry();
                 Telemetry.Data          += Telemetry_Data;
                 Telemetry.JobStarted    += (s, a) => Log("이벤트: 작업 시작", LogLevel.Event);
@@ -87,28 +106,105 @@ namespace SCSSdkClient.Demo {
                 }
 
                 _connected = true;
+                btnOpenDashboard.Enabled = true;
                 btnConnect.Enabled    = false;
                 btnDisconnect.Enabled = true;
                 Log("게임 데이터 수신 대기 중...", LogLevel.Info);
 
                 // 웹 브라우저 자동 실행
                 OpenDashboardBrowser();
-
             } catch (Exception ex) {
                 Disconnect();
                 Log($"연결 실패: {ex.Message}", LogLevel.Error);
             }
         }
 
-        private void btnOpenDashboard_Click(object sender, EventArgs e) {
-            OpenDashboardBrowser();
+        private async Task<bool> StartVerifiedServerAsync() {
+            bool retried = false;
+            while (!IsDisposed) {
+                btnConnect.Enabled = false;
+                try {
+                    var server = new TelemetryWebSocketServer(25555);
+                    _wsServer = server;
+                    server.ClientConnected += OnWsClientConnected;
+                    server.ClientDisconnected += OnWsClientDisconnected;
+                    server.Start(_settings.AllowLan);
+                    await Task.Run(server.VerifyDashboard);
+                    return !IsDisposed && _wsServer == server;
+                } catch (Exception ex) {
+                    if (IsDisposed) return false;
+                    Disconnect();
+                    if (!await HandleConnectionError(ex, retried)) return false;
+                    retried = true;
+                }
+            }
+            return false;
+        }
+
+        private async Task<bool> HandleConnectionError(Exception error, bool retried) {
+            var listener = error as HttpListenerException;
+            var response = (error as WebException)?.Response as HttpWebResponse;
+            var status = response?.StatusCode;
+            response?.Dispose();
+            bool denied = listener?.NativeErrorCode == 5;
+            bool conflict = status == HttpStatusCode.ServiceUnavailable && CheckReservations() == true;
+            string reason;
+            if (denied) reason = "현재 계정에 로컬 URL을 등록할 권한이 없습니다.";
+            else if (conflict) reason = "HTTP 503 응답을 받았습니다. http://+:25555/ 예약과의 충돌을 확인하세요.";
+            else if (listener?.NativeErrorCode == 183 || listener?.NativeErrorCode == 10048)
+                reason = "25555번 주소를 이미 사용 중입니다. 실행 중인 서버를 종료한 뒤 다시 연결하세요.";
+            else if (status == HttpStatusCode.NotFound)
+                reason = "대시보드 파일을 찾지 못했습니다 (HTTP 404). 서버 옆 overlay 폴더의 dashboard.html을 확인하세요.";
+            else if (status != null)
+                reason = $"대시보드 응답 오류 (HTTP {(int)status}). 다른 서버의 실행 상태와 overlay 폴더를 확인하세요.";
+            else if (error is WebException || listener != null)
+                reason = $"로컬 연결 실패 ({error.Message}). Windows HTTP 서비스와 25555번 주소를 확인하세요.";
+            else reason = error.Message;
+
+            Log("연결 실패 · " + reason, LogLevel.Error);
+            if (retried && (denied || conflict)) {
+                Log("권한 설정 후에도 연결이 실패했습니다. 관리자에게 현재 계정의 URL 예약과 거부 규칙 확인을 요청하세요.", LogLevel.Error);
+                return false;
+            }
+            if (!denied && !conflict) return false;
+            if (MessageBox.Show(this, reason + "\n\n기존 계정의 권한을 유지하고 " + Environment.UserName +
+                " 계정에 127.0.0.1과 localhost의 접속 권한을 추가하시겠습니까?\n" +
+                "설정에만 관리자 권한을 사용하며 완료 후 자동으로 다시 연결합니다.",
+                "URL 권한 해결", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return false;
+
+            btnConnect.Enabled = false;
+            try {
+                int result = await Task.Run(UrlReservations.RequestRepair);
+                if (IsDisposed) return false;
+                if (result == 0) return true;
+                Log(result == 2 ? "예약 제거를 취소했습니다." : "권한 설정 실패. 기존 예약과 관리자 권한을 확인하세요.", LogLevel.Warning);
+            } catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) {
+                Log("관리자 권한 요청을 취소했습니다. 연결 시작을 눌러 다시 시도할 수 있습니다.", LogLevel.Warning);
+            } catch (Exception ex) {
+                Log("권한 설정을 시작할 수 없습니다. 관리자 권한을 확인하세요. " + ex.Message, LogLevel.Error);
+            }
+            if (!IsDisposed) btnConnect.Enabled = true;
+            return false;
+        }
+
+        private async void btnOpenDashboard_Click(object sender, EventArgs e) {
+            if (!_connected) return;
+            var server = _wsServer;
+            try {
+                await Task.Run(server.VerifyDashboard);
+                if (_wsServer == server && !IsDisposed) OpenDashboardBrowser();
+            } catch (Exception ex) {
+                if (_wsServer != server || IsDisposed) return;
+                Disconnect();
+                Log("대시보드 응답을 확인하지 못했습니다. 서버 상태를 확인한 뒤 다시 연결하세요. " + ex.Message, LogLevel.Error);
+            }
         }
 
         private void OpenDashboardBrowser() {
             try {
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo {
                     FileName = "chrome.exe",
-                    Arguments = "--app=http://127.0.0.1:25555/",
+                    Arguments = "--app=" + UrlReservations.Loopback,
                     UseShellExecute = true
                 });
                 Log("크롬(Chrome) 앱 모드로 대시보드를 열었습니다.", LogLevel.Success);
@@ -116,7 +212,7 @@ namespace SCSSdkClient.Demo {
                 try {
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo {
                         FileName = "msedge.exe",
-                        Arguments = "--app=http://127.0.0.1:25555/",
+                        Arguments = "--app=" + UrlReservations.Loopback,
                         UseShellExecute = true
                     });
                     Log("엣지(Edge) 앱 모드로 대시보드를 열었습니다.", LogLevel.Success);
@@ -124,7 +220,7 @@ namespace SCSSdkClient.Demo {
                     try {
                         // 둘 다 없으면 기본 브라우저 사용
                         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo {
-                            FileName = "http://127.0.0.1:25555/",
+                            FileName = UrlReservations.Loopback,
                             UseShellExecute = true
                         });
                         Log("기본 브라우저로 대시보드를 열었습니다.", LogLevel.Success);
@@ -157,6 +253,7 @@ namespace SCSSdkClient.Demo {
             _lastEvents = null;
 
             if (!isClosing) {
+                btnOpenDashboard.Enabled = false;
                 btnConnect.Enabled    = true;
                 btnDisconnect.Enabled = false;
                 Log("연결이 해제되었습니다.", LogLevel.Warning);
