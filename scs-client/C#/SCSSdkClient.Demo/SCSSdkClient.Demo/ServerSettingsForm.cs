@@ -180,8 +180,10 @@ namespace SCSSdkClient.Demo {
                         string genDate = meta["generatedAtUtc"]?.ToString() ?? "";
                         if (genDate.Length >= 10) genDate = genDate.Substring(0, 10);
                         mapStatus.Text = $"지도 · 생성됨 {genVer} ({genDate}) · 설치 {ver} / DLC {dlcCount}개";
-                    } else {
+                    } else if (_maps.HasBuiltinMap(game.Id)) {
                         mapStatus.Text = $"지도 · 내장 폴백 사용 중 · 설치 {ver} / DLC {dlcCount}개";
+                    } else {
+                        mapStatus.Text = $"지도 · 없음 (내장 지도 미포함) · '지도 생성/업데이트'로 생성하세요 · 설치 {ver} / DLC {dlcCount}개";
                     }
                     genMap.Enabled = valid;
                     restoreMap.Enabled = hasBackup;

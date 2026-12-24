@@ -867,11 +867,7 @@
         state = load();
         refreshViewport();
         window.addEventListener('resize', refreshViewport);
-        $('layout-open').addEventListener('click', () => {
-            renderSettings();
-            modal.showModal();
-            setActiveTab(activeTab, { preserveScroll: false, triggerHooks: true });
-        });
+        $('layout-open').addEventListener('click', () => openSettings(activeTab));
         $('layout-close').addEventListener('click', () => modal.close());
         modal.addEventListener('close', () => {
             openDesignId = null;
@@ -920,6 +916,12 @@
         });
     }
 
-    window.DashboardLayout = { init, options: id => items().find(item => item.id === id) || {},
+    function openSettings(tabId = activeTab) {
+        renderSettings();
+        if (!modal.open) modal.showModal();
+        setActiveTab(tabId, { preserveScroll: false, triggerHooks: true });
+    }
+
+    window.DashboardLayout = { init, openSettings, options: id => items().find(item => item.id === id) || {},
         warningEnabled: id => !profile().disabled.includes(id) };
 })();

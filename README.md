@@ -57,7 +57,8 @@ ets2_scssdkclinet/
 │       ├── maps/ets2/js/       ← OpenLayers (ol.js)
 │       └── img/                ← 트럭 마커 이미지
 ├── images/                 # README 이미지
-├── build_release.bat       # 릴리즈 빌드 스크립트
+├── build_release.bat       # 릴리즈 빌드 스크립트 (내장 지도 타일 포함)
+├── build_release_nomap.bat # 릴리즈 빌드 스크립트 (내장 지도 타일 제외)
 └── release/                # 빌드 결과물 (배포용)
     ├── ETS2_Telemetry_Server.exe
     ├── overlay/
@@ -147,8 +148,11 @@ ETS2/ATS를 실행하면 실시간으로 다음 정보가 대시보드에 표시
 | 스크립트 | 역할 |
 | --- | --- |
 | `build_release.bat` | C++, C#, `MapGenerator`(+`libdeflate`) 전체 빌드 및 지도 타일 포함 최종 `release\` 게시 |
-| `build_fast.bat` | 변경된 구성요소만 증분 빌드하고 지도 타일 복사 없이 `release\` 갱신 |
-| `update_overlay.bat` | 컴파일 없이 HTML/CSS/JS 웹 리소스만 증분 복사 및 삭제·이름변경 동기화 |
+| `build_release_nomap.bat` | `build_release.ps1 -Mode Full -ExcludeBuiltinMaps`로 ETS2/ATS 내장 지도 타일을 제외하고 배포본 게시 (OpenLayers, `MapGenerator`, 관련 리소스 유지, 사용자 생성 지도 캐시 미변경) |
+| `build_fast.bat` | 변경된 구성요소만 증분 빌드하고 지도 타일 복사 없이 `release\` 갱신 (내장 지도 포함/미포함 배포본 모두 지원) |
+| `update_overlay.bat` | 컴파일 없이 HTML/CSS/JS 웹 리소스만 증분 복사 및 삭제·이름변경 동기화 (내장 지도 포함/미포함 배포본 모두 지원) |
+
+> 내장 지도 미포함 배포본(`build_release_nomap.bat`)은 `%LOCALAPPDATA%\ETSTelemetryDashboard\maps\`의 기존 생성 지도를 건드리지 않으며, 생성 지도와 내장 지도가 모두 없으면 대시보드와 서버 설정에 **지도 생성 안내**(웹 **설정 → 지도 관리** / 데스크톱 **서버 설정**)가 표시됩니다.
 
 ### 내비게이션 고도화 및 안정화 (NAV 2~5 + 축척/진단 로그/재현)
 
@@ -276,7 +280,8 @@ ets2_scssdkclinet/
 │       ├── maps/ets2/js/       ← OpenLayers (ol.js)
 │       └── img/                ← Truck marker image
 ├── images/                 # README images
-├── build_release.bat       # Release build script
+├── build_release.bat       # Release build script (with built-in map tiles)
+├── build_release_nomap.bat # Release build script (without built-in map tiles)
 └── release/                # Build output (for distribution)
     ├── ETS2_Telemetry_Server.exe
     ├── overlay/
@@ -354,6 +359,21 @@ Once ETS2/ATS is running, the dashboard displays real-time telemetry.
 ```bat
 .\build_release.bat
 ```
+
+To build a lightweight distribution without bundled ETS2/ATS map tiles (reusing `build_release.ps1 -Mode Full -ExcludeBuiltinMaps`), run:
+
+```bat
+.\build_release_nomap.bat
+```
+
+| Script | Description |
+| --- | --- |
+| `build_release.bat` | Full rebuild of C++, C#, and `MapGenerator` (+`libdeflate`) including built-in map tiles |
+| `build_release_nomap.bat` | Full rebuild excluding built-in ETS2/ATS map tiles while keeping OpenLayers (`ol.js`), `MapGenerator.exe`, and related resources |
+| `build_fast.bat` | Incremental build of changed components without copying map tiles (supports both full and no-map releases) |
+| `update_overlay.bat` | Syncs managed HTML/CSS/JS overlay resources without compiling (supports both full and no-map releases) |
+
+`build_release_nomap.bat` never modifies user-generated map caches in `%LOCALAPPDATA%\ETSTelemetryDashboard\maps\`. When neither generated nor built-in maps are present, the dashboard and desktop server settings show guidance to generate the latest map via **설정 → 지도 관리** / **서버 설정**.
 
 After the build, distribution files are generated in the `release/` folder.
 

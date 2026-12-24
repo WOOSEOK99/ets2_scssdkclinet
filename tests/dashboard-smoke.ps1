@@ -182,6 +182,9 @@ try {
     $routerCtor = $routerType.GetConstructor($privateMethods -bor [Reflection.BindingFlags]'Public', $null, [type[]]@($mapMgrType), $null)
     $router = $routerCtor.Invoke([object[]]@($mapMgr))
 
+    $hasBuiltinTiles = Test-Path -LiteralPath (Join-Path $Overlay 'map/maps/ets2/tiles/0/0/0.png') -PathType Leaf
+    Assert ($mapMgr.HasBuiltinMap('ETS2') -eq $hasBuiltinTiles) 'MapManager.HasBuiltinMap matches overlay tiles'
+
     # MapManager backup/restore & builtin fallback checks
     $staging1 = Join-Path $temp 'stage-v1'
     New-Item -ItemType Directory -Path (Join-Path $staging1 'tiles/0/0') -Force | Out-Null
@@ -198,6 +201,8 @@ try {
     Assert (($mapMgr.ReadGeneratedMetadata('ETS2')).gameVersion -eq '2.0') 'MapManager promote v2'
     $mapMgr.RestoreBackup('ETS2')
     Assert (($mapMgr.ReadGeneratedMetadata('ETS2')).gameVersion -eq '1.0') 'MapManager restore v1'
+    Assert (($mapMgr.GetEffectiveMetadata('ETS2')).source -eq 'generated') 'generated map metadata takes precedence even without builtin tiles'
+    Assert ($null -ne $mapMgr.ResolveTileFile('ETS2', [string[]]@('0', '0', '0.png'))) 'generated tile resolves even without builtin tiles'
 
     # Synthetic road graph tests (no_graph, highway vs shortest, one-way, ferry, waypoints, unreachable)
     $pts2 = [Collections.Generic.List[ValueTuple[double, double]]]::new()
@@ -402,7 +407,21 @@ try {
     $api = Invoke-RestMethod -Uri "$url/api/journal" -TimeoutSec 5
     Assert ($api.trips.Count -eq 3) 'HTTP journal'
     $metaApi = Invoke-RestMethod -Uri "$url/api/maps/ets2/metadata" -TimeoutSec 5
-    Assert ($metaApi.source -eq 'builtin' -and $metaApi.gameVersion -eq '1.48') 'HTTP builtin map metadata'
+    if ($hasBuiltinTiles) {
+        Assert ($metaApi.source -eq 'builtin' -and $metaApi.available -eq $true -and $metaApi.gameVersion -eq '1.48') 'HTTP builtin map metadata'
+    } else {
+        Assert ($metaApi.source -eq 'builtin' -and $metaApi.available -eq $false) 'HTTP nomap metadata unavailable'
+        try {
+            Invoke-WebRequest -UseBasicParsing "$url/api/maps/ets2/tiles/0/0/0.png" -TimeoutSec 5 | Out-Null
+            throw 'Expected HTTP 404 for missing builtin ETS2 tile'
+        } catch [Net.WebException] { Assert ([int]$_.Exception.Response.StatusCode -eq 404) 'nomap ETS2 tile returns 404' }
+        $olRes = Invoke-WebRequest -UseBasicParsing "$url/map/maps/ets2/js/ol.js" -Method Head -TimeoutSec 5
+        Assert ($olRes.StatusCode -eq 200) 'nomap retains OpenLayers ol.js'
+        $markerRes = Invoke-WebRequest -UseBasicParsing "$url/map/img/player_proportions.png" -Method Head -TimeoutSec 5
+        Assert ($markerRes.Headers['Content-Type'] -eq 'image/png') 'nomap retains map marker image'
+        Assert (Test-Path -LiteralPath (Join-Path $dist 'tools/MapGenerator.exe') -PathType Leaf) 'nomap retains MapGenerator.exe'
+        Assert (Test-Path -LiteralPath (Join-Path $dist 'tools/libdeflate.dll') -PathType Leaf) 'nomap retains libdeflate.dll'
+    }
     $citiesApi = Invoke-RestMethod -Uri "$url/api/maps/ets2/cities" -TimeoutSec 5
     Assert ($citiesApi.cities.Count -gt 50) 'HTTP builtin cities'
     $poisApi = Invoke-RestMethod -Uri "$url/api/maps/ets2/pois" -TimeoutSec 5
@@ -433,8 +452,10 @@ try {
     Write-Host 'PASS: MapManager backup/restore, builtin fallback API, scaled A* routing, and nav diagnostic log HTTP APIs.'
     $page = Invoke-WebRequest -UseBasicParsing "$url/" -TimeoutSec 5
     Assert ($page.Content.Contains('layout-open')) 'HTTP dashboard'
-    $tile = Invoke-WebRequest -UseBasicParsing "$url/map/maps/ats/tiles/0/0_0.png" -Method Head -TimeoutSec 5
-    Assert ($tile.Headers['Content-Type'] -eq 'image/png') 'ATS tile HEAD'
+    if ($hasBuiltinTiles) {
+        $tile = Invoke-WebRequest -UseBasicParsing "$url/map/maps/ats/tiles/0/0_0.png" -Method Head -TimeoutSec 5
+        Assert ($tile.Headers['Content-Type'] -eq 'image/png') 'ATS tile HEAD'
+    }
     $csv = Invoke-WebRequest -UseBasicParsing "$url/api/journal/events.csv" -TimeoutSec 5
     Assert ($csv.Headers['Content-Disposition'] -eq 'attachment; filename=events.csv') 'CSV download'
     try {
@@ -471,7 +492,9 @@ try {
 
     Write-Host 'PASS: SQLite restart, event deduplication, statuses, CSV, HTTP assets, and two WebSocket clients.'
     if (!$SkipBrowser) {
-        & node.exe (Join-Path $PSScriptRoot 'dashboard-browser.cjs') $url $temp
+        $browserArgs = @((Join-Path $PSScriptRoot 'dashboard-browser.cjs'), $url, $temp)
+        if (!$hasBuiltinTiles) { $browserArgs += '--nomap' }
+        & node.exe @browserArgs
         if ($LASTEXITCODE -ne 0) { throw 'Browser smoke test failed.' }
     }
 } finally {

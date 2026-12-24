@@ -605,6 +605,29 @@ a.btn-settings,
 .map-actions button { padding: 0.3em 0.5em; }
 #map-availability { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 12px; z-index: 2; background: #15181e; }
 #map-availability[hidden] { display: none; }
+.map-guide-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    max-width: 340px;
+}
+.map-guide-title {
+    font-size: 1.05em;
+    color: var(--text-main);
+}
+.map-guide-desc {
+    font-size: 0.9em;
+    color: var(--text-muted);
+    line-height: 1.45;
+}
+.map-guide-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    margin-top: 2px;
+}
 #map-version { font-size: 0.85em; color: var(--text-muted); font-weight: normal; }
 .nav-turn-banner {
     display: flex; align-items: center; gap: 8px; flex: none;

@@ -33,6 +33,7 @@
     let trailDirty = true;
     let trailVisible;
     let online = false;
+    let mapMissing = false;
 
     let poiFilters = loadPoiFilters();
     let clickCandidate = null;
@@ -147,6 +148,51 @@
         }
     }
 
+    function setMapAvailabilityText(text) {
+        const box = $('map-availability');
+        if (!box) return;
+        box.hidden = false;
+        box.replaceChildren();
+        box.textContent = text;
+    }
+
+    function renderMapGenerationGuide(game) {
+        const box = $('map-availability');
+        if (!box) return;
+        box.hidden = false;
+        box.replaceChildren();
+        const wrap = document.createElement('div');
+        wrap.className = 'map-guide-box';
+        const title = document.createElement('strong');
+        title.className = 'map-guide-title';
+        title.textContent = `${game} 지도 데이터가 없습니다`;
+        const desc = document.createElement('p');
+        desc.className = 'map-guide-desc';
+        desc.textContent = '생성된 사용자 지도와 내장 지도가 모두 없습니다. 설정 → 지도 관리 또는 서버 설정에서 최신 지도를 생성하세요.';
+        const actions = document.createElement('div');
+        actions.className = 'map-guide-actions';
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.id = 'map-guide-open-manage';
+        openBtn.className = 'btn-settings';
+        openBtn.textContent = '지도 관리 열기';
+        openBtn.addEventListener('click', () => {
+            if (window.DashboardLayout?.openSettings) window.DashboardLayout.openSettings('maps');
+            else $('layout-open')?.click();
+        });
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.id = 'map-guide-retry';
+        retryBtn.className = 'btn-settings';
+        retryBtn.textContent = '다시 확인';
+        retryBtn.addEventListener('click', () => {
+            if (selected) select(selected);
+        });
+        actions.append(openBtn, retryBtn);
+        wrap.append(title, desc, actions);
+        box.append(wrap);
+    }
+
     function select(game) {
         const gameChanged = selected && game && selected !== game;
         selected = game;
@@ -155,6 +201,7 @@
         meta = null;
         projector = null;
         poiIndex = null;
+        mapMissing = false;
         clearRoute(gameChanged);
         const sequence = ++loadSequence;
         if (map) { map.setTarget(null); map = null; }
@@ -166,13 +213,17 @@
         lastCargoKey = '';
         lastCargoMatch = null;
         $('map-version').textContent = '';
-        $('map-availability').hidden = false;
-        if (!game || typeof ol === 'undefined') {
-            $('map-availability').textContent = game ? `${game} 지도 데이터 없음` : '게임 연결 대기';
+        if (!game) {
+            setMapAvailabilityText('게임 연결 대기');
             renderPoiNotice();
             return;
         }
-        $('map-availability').textContent = `${game} 타일 확인 중…`;
+        if (typeof ol === 'undefined') {
+            setMapAvailabilityText(`${game} 지도 라이브러리를 불러올 수 없습니다.`);
+            renderPoiNotice();
+            return;
+        }
+        setMapAvailabilityText(`${game} 타일 확인 중…`);
         const gameKey = game.toLowerCase();
         const apiBase = `/api/maps/${gameKey}`;
 
@@ -181,18 +232,33 @@
             .catch(() => null)
             .then(loadedMeta => {
                 if (loadSequence !== sequence) return null;
+                if (loadedMeta && loadedMeta.source === 'builtin' && loadedMeta.available === false) {
+                    return { unavailable: true, effective: loadedMeta };
+                }
                 const effective = loadedMeta || fallbackMetadata(game);
-                if (!effective) throw new Error('지도 데이터 없음');
+                if (!effective) return { unavailable: true, effective: null };
                 const p = window.NavPoi.createProjector(effective);
                 const tileUrlBase = loadedMeta ? `${apiBase}/tiles` : `/map/maps/${gameKey}/tiles`;
                 return fetch(`${tileUrlBase}/${p.sample}`, { method: 'HEAD' })
                     .then(res => {
-                        if (!res.ok || !res.headers.get('Content-Type')?.startsWith('image/')) throw new Error('타일 없음');
-                        return { effective, p, tileUrlBase, usedApi: Boolean(loadedMeta) };
-                    });
+                        if (!res.ok || !res.headers.get('Content-Type')?.startsWith('image/')) {
+                            return { unavailable: true, effective };
+                        }
+                        return { unavailable: false, effective, p, tileUrlBase, usedApi: Boolean(loadedMeta) };
+                    })
+                    .catch(() => ({ unavailable: true, effective }));
             })
             .then(bundle => {
                 if (!bundle || loadSequence !== sequence) return;
+                if (bundle.unavailable) {
+                    mapMissing = true;
+                    meta = bundle.effective || null;
+                    $('map-version').textContent = `${game} · 지도 미생성`;
+                    renderMapGenerationGuide(game);
+                    renderPoiNotice();
+                    return;
+                }
+                mapMissing = false;
                 meta = bundle.effective;
                 projector = bundle.p;
                 reportedVersion = formatVersionBadge(game, meta);
@@ -203,7 +269,12 @@
                 render();
             })
             .catch(() => {
-                if (loadSequence === sequence) $('map-availability').textContent = `${game} 지도 데이터 없음`;
+                if (loadSequence === sequence) {
+                    mapMissing = true;
+                    $('map-version').textContent = `${game} · 지도 미생성`;
+                    renderMapGenerationGuide(game);
+                    renderPoiNotice();
+                }
             });
     }
 
@@ -229,6 +300,11 @@
     function renderPoiNotice() {
         const notice = $('nav-poi-notice');
         if (!notice) return;
+        if (mapMissing) {
+            notice.hidden = false;
+            notice.textContent = '생성된 지도와 내장 지도가 모두 없습니다. 설정 → 지도 관리에서 최신 지도를 생성하세요.';
+            return;
+        }
         if (!poiIndex) {
             notice.hidden = true;
             return;
@@ -849,8 +925,7 @@
                 if (tracker) tracker.resetTransient();
             }
             online = false;
-            $('map-availability').hidden = false;
-            $('map-availability').textContent = '서버 재연결 대기 중…';
+            setMapAvailabilityText('서버 재연결 대기 중…');
             return;
         }
 
@@ -862,8 +937,7 @@
                 if (tracker) tracker.resetTransient();
             }
             online = false;
-            $('map-availability').hidden = false;
-            $('map-availability').textContent = '게임 연결 대기';
+            setMapAvailabilityText('게임 연결 대기');
             return;
         }
 
@@ -876,6 +950,7 @@
         }
 
         if (game !== selected) select(game);
+        else if (wasOffline && !map) select(game);
         if (map) $('map-availability').hidden = true;
         if (data.truck?.position) {
             lastPosition = data.truck.position;
@@ -1005,6 +1080,8 @@
                         const dt = (g.generated.generatedAtUtc || '').slice(0, 10);
                         const st = g.generated.stats || {};
                         info.textContent = `생성 지도: ${g.generated.gameVersion || '?'} (${dt}) · 도시 ${st.cities || 0} / 회사 ${st.companies || 0} / 시설 ${st.pois || 0}${g.needsUpdate ? ' · 업데이트 권장' : ''}`;
+                    } else if (g.builtin?.available === false) {
+                        info.textContent = '지도 없음 (내장 지도 미포함) · 아래 버튼으로 최신 지도를 생성하세요.';
                     } else {
                         info.textContent = `내장 지도 폴백: ${g.builtin?.gameVersion || '미기록'}`;
                     }

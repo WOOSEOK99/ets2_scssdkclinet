@@ -1,7 +1,8 @@
 ﻿param(
     [ValidateSet('Full', 'Fast', 'Overlay')]
     [string]$Mode = 'Full',
-    [switch]$DebugServer
+    [switch]$DebugServer,
+    [switch]$ExcludeBuiltinMaps
 )
 
 $ErrorActionPreference = 'Stop'
@@ -163,28 +164,67 @@ function Assert-X64Dll([string]$path) {
     } finally { $reader.Dispose() }
 }
 
-function Get-CoreOverlayAssets {
-    $assets = @('dashboard.html', 'layout.css', 'layout.js', 'metrics.js', 'navigation.js', 'journal.js',
+function Get-CoreOverlayAssets([bool]$includeBuiltinMaps = $true) {
+    $assets = @('dashboard.html', 'layout.css', 'layout.js', 'metrics.js', 'navigation.js',
+        'nav-poi.js', 'nav-guidance.js', 'nav-replay.js', 'journal.js',
         'connect.html', 'connect.js', 'vendor/qrcode.min.js', 'vendor/qrcode.LICENSE.txt',
-        'map/img/player_proportions.png', 'map/maps/ets2/js/ol.js', 'map/maps/ets2/config.json', 'map/maps/ets2/tiles/0/0/0.png')
-    if (Test-Path -LiteralPath (Join-Path $overlaySource 'map/maps/ats/tiles')) {
-        $assets += 'map/maps/ats/config.json', 'map/maps/ats/tiles/0/0_0.png'
-    } else {
-        Write-Warning 'ATS tiles are unavailable. The dashboard will show a map unavailable message for ATS.'
+        'map/img/player_proportions.png', 'map/maps/ets2/js/ol.js', 'map/maps/ets2/config.json')
+    if (Test-Path -LiteralPath (Join-Path $overlaySource 'map/maps/ats/config.json') -PathType Leaf) {
+        $assets += 'map/maps/ats/config.json'
+    }
+    if ($includeBuiltinMaps) {
+        $assets += 'map/maps/ets2/tiles/0/0/0.png'
+        if (Test-Path -LiteralPath (Join-Path $overlaySource 'map/maps/ats/tiles')) {
+            $assets += 'map/maps/ats/tiles/0/0_0.png'
+        } else {
+            Write-Warning 'ATS tiles are unavailable. The dashboard will show a map unavailable message for ATS.'
+        }
     }
     return $assets
 }
 
-function Assert-RequiredReleaseArtifacts {
+function Assert-NoBuiltinMapTiles([string]$overlayRoot) {
+    $found = [Collections.Generic.List[string]]::new()
+    foreach ($tileRel in @('map/maps/ets2/tiles', 'map/maps/ats/tiles')) {
+        $tilePath = Join-Path $overlayRoot $tileRel
+        if (Test-Path -LiteralPath $tilePath) {
+            $found.Add($tileRel)
+        }
+    }
+    $mapsDir = Join-Path $overlayRoot 'map/maps'
+    if (Test-Path -LiteralPath $mapsDir -PathType Container) {
+        Get-ChildItem -LiteralPath $mapsDir -Directory -Recurse -Filter 'tiles' -ErrorAction SilentlyContinue | ForEach-Object {
+            $rel = Get-RelativePath $overlayRoot $_.FullName
+            if (!$found.Contains($rel)) { $found.Add($rel) }
+        }
+    }
+    if ($found.Count -gt 0) {
+        throw ("내장 지도 타일 제외 검증 실패. 발견된 타일 경로: " + ($found -join ', '))
+    }
+}
+
+function Resolve-ReleaseIncludesBuiltinMaps($manifest) {
+    if ($ExcludeBuiltinMaps) { return $false }
+    if ($manifest -and ($null -ne $manifest.PSObject.Properties['includeBuiltinMaps'])) {
+        return [bool]$manifest.includeBuiltinMaps
+    }
+    return (Test-Path -LiteralPath (Join-Path $release 'overlay/map/maps/ets2/tiles') -PathType Container)
+}
+
+function Assert-RequiredReleaseArtifacts([bool]$requireBuiltinMaps = $true) {
     $required = @(
         'ETS2_Telemetry_Server.exe',
         'SCSSdkClient.dll',
         'Newtonsoft.Json.dll',
         'plugins/scs-telemetry.dll',
         'overlay/dashboard.html',
-        'overlay/map/maps/ets2/config.json',
-        'overlay/map/maps/ets2/tiles/0/0/0.png'
+        'overlay/map/img/player_proportions.png',
+        'overlay/map/maps/ets2/js/ol.js',
+        'overlay/map/maps/ets2/config.json'
     )
+    if ($requireBuiltinMaps) {
+        $required += 'overlay/map/maps/ets2/tiles/0/0/0.png'
+    }
     $missing = @()
     foreach ($item in $required) {
         if (!(Test-Path -LiteralPath (Join-Path $release $item) -PathType Leaf)) {
@@ -192,7 +232,7 @@ function Assert-RequiredReleaseArtifacts {
         }
     }
     if ($missing.Count -gt 0) {
-        throw ("최초 전체 빌드가 필요합니다. build_release.bat을 먼저 실행하세요. 누락된 산출물: " + ($missing -join ', '))
+        throw ("최초 전체 빌드가 필요합니다. build_release.bat 또는 build_release_nomap.bat을 먼저 실행하세요. 누락된 산출물: " + ($missing -join ', '))
     }
 }
 
@@ -401,15 +441,23 @@ try {
         foreach ($required in 'ETS2_Telemetry_Server.exe', 'SCSSdkClient.dll', 'Newtonsoft.Json.dll') {
             if (!(Test-Path -LiteralPath (Join-Path $stage $required) -PathType Leaf)) { throw "Server build output missing: $required" }
         }
-        Write-Host '[2/2] Copying the dashboard and game maps...'
-        $assets = Get-CoreOverlayAssets
+        $includeBuiltinMaps = !$ExcludeBuiltinMaps
+        Write-Host $(if ($includeBuiltinMaps) { '[2/2] Copying the dashboard and game maps...' } else { '[2/2] Copying the dashboard (excluding built-in map tiles)...' })
+        $assets = Get-CoreOverlayAssets $includeBuiltinMaps
         foreach ($asset in $assets) {
             if (!(Test-Path -LiteralPath (Join-Path $overlaySource $asset) -PathType Leaf)) { throw "Missing dashboard asset: $asset" }
         }
-        & robocopy.exe $overlaySource (Join-Path $stage 'overlay') /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP
+        $robocopyArgs = @($overlaySource, (Join-Path $stage 'overlay'), '/E', '/R:1', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
+        if (!$includeBuiltinMaps) {
+            $robocopyArgs += '/XD', (Join-Path $overlaySource 'map\maps\ets2\tiles'), (Join-Path $overlaySource 'map\maps\ats\tiles')
+        }
+        & robocopy.exe @robocopyArgs
         if ($LASTEXITCODE -ge 8) { throw "Dashboard copy failed ($LASTEXITCODE)." }
         foreach ($asset in $assets) {
             if (!(Test-Path -LiteralPath (Join-Path $stage "overlay/$asset") -PathType Leaf)) { throw "Missing copied asset: $asset" }
+        }
+        if (!$includeBuiltinMaps) {
+            Assert-NoBuiltinMapTiles (Join-Path $stage 'overlay')
         }
         Write-Host "Debug server ready: $stage ($($sw.Elapsed.TotalSeconds.ToString('F1'))s)"
         exit 0
@@ -417,30 +465,39 @@ try {
 
     if ($Mode -eq 'Overlay') {
         Write-Host '[Overlay] Checking release artifacts and updating web resources (no compile)...'
-        Assert-RequiredReleaseArtifacts
-        $assets = Get-CoreOverlayAssets
+        $prevManifest = Load-JsonFile $buildManifestPath
+        $includeBuiltinMaps = Resolve-ReleaseIncludesBuiltinMaps $prevManifest
+        Assert-RequiredReleaseArtifacts $includeBuiltinMaps
+        $assets = Get-CoreOverlayAssets $includeBuiltinMaps
         foreach ($asset in $assets) {
             if (!(Test-Path -LiteralPath (Join-Path $overlaySource $asset) -PathType Leaf)) { throw "Missing dashboard asset: $asset" }
         }
-        # Verify tile samples exist in release (do NOT copy 110k tiles).
-        foreach ($sample in 'map/maps/ets2/tiles/0/0/0.png') {
-            if (!(Test-Path -LiteralPath (Join-Path $release "overlay/$sample") -PathType Leaf)) {
-                throw "최초 전체 빌드가 필요합니다. release/overlay/$sample 누락."
+        if ($includeBuiltinMaps) {
+            # Verify tile samples exist in release (do NOT copy 110k tiles).
+            foreach ($sample in 'map/maps/ets2/tiles/0/0/0.png') {
+                if (!(Test-Path -LiteralPath (Join-Path $release "overlay/$sample") -PathType Leaf)) {
+                    throw "최초 전체 빌드가 필요합니다. release/overlay/$sample 누락."
+                }
             }
         }
         Clear-Directory $rollbackDir
         $sync = Sync-ManagedOverlay $overlaySource (Join-Path $release 'overlay') $rollbackActions $rollbackDir
         Remove-EmptyNonTileDirs (Join-Path $release 'overlay')
+        if (!$includeBuiltinMaps) {
+            Assert-NoBuiltinMapTiles (Join-Path $release 'overlay')
+        }
         Save-JsonFile $overlayManifestPath @{ updatedAtUtc = [DateTime]::UtcNow.ToString('o'); files = $sync.Manifest }
         Clear-Directory $rollbackDir
-        Write-Host ("[Overlay] 완료: 복사 {0}개, 삭제 {1}개, 변경 없음 {2}개 (지도 타일 복사 생략, {3:F1}s)" -f $sync.Copied, $sync.Deleted, $sync.Unchanged, $sw.Elapsed.TotalSeconds)
+        $tileNote = if ($includeBuiltinMaps) { '지도 타일 복사 생략' } else { '내장 지도 미포함 배포본' }
+        Write-Host ("[Overlay] 완료: 복사 {0}개, 삭제 {1}개, 변경 없음 {2}개 ({3}, {4:F1}s)" -f $sync.Copied, $sync.Deleted, $sync.Unchanged, $tileNote, $sw.Elapsed.TotalSeconds)
         exit 0
     }
 
     if ($Mode -eq 'Fast') {
         Write-Host '[Fast] Checking release artifacts and changed components...'
-        Assert-RequiredReleaseArtifacts
         $prevManifest = Load-JsonFile $buildManifestPath
+        $includeBuiltinMaps = Resolve-ReleaseIncludesBuiltinMaps $prevManifest
+        Assert-RequiredReleaseArtifacts $includeBuiltinMaps
         $vs = Get-VsInfo $true
 
         $cppEntries = @('scs-telemetry/inc', 'scs-telemetry/src', 'scs-telemetry/vs2012/scs-telemetry.vcxproj',
@@ -519,8 +576,8 @@ try {
             Write-Host '[2.5/4] MapGenerator 변경 없음: 기존 도구 재사용.'
         }
 
-        Write-Host '[3/4] 변경된 웹 리소스 확인 중 (지도 타일 복사 생략)...'
-        $assets = Get-CoreOverlayAssets
+        Write-Host $(if ($includeBuiltinMaps) { '[3/4] 변경된 웹 리소스 확인 중 (지도 타일 복사 생략)...' } else { '[3/4] 변경된 웹 리소스 확인 중 (내장 지도 미포함 배포본)...' })
+        $assets = Get-CoreOverlayAssets $includeBuiltinMaps
         foreach ($asset in $assets) {
             if (!(Test-Path -LiteralPath (Join-Path $overlaySource $asset) -PathType Leaf)) { throw "Missing dashboard asset: $asset" }
         }
@@ -545,6 +602,9 @@ try {
             }
             $sync = Sync-ManagedOverlay $overlaySource (Join-Path $release 'overlay') $rollbackActions $rollbackDir
             Remove-EmptyNonTileDirs (Join-Path $release 'overlay')
+            if (!$includeBuiltinMaps) {
+                Assert-NoBuiltinMapTiles (Join-Path $release 'overlay')
+            }
         } catch {
             $appliedRollback = $true
             Undo-Rollback $rollbackActions
@@ -557,6 +617,7 @@ try {
             cppHash = $cppHash
             csHash = $csHash
             mapGenHash = $mapGenHash
+            includeBuiltinMaps = $includeBuiltinMaps
         }
         Save-JsonFile $overlayManifestPath @{ updatedAtUtc = [DateTime]::UtcNow.ToString('o'); files = $sync.Manifest }
         Clear-Directory $rollbackDir
@@ -570,6 +631,7 @@ try {
     }
 
     # Mode = Full
+    $includeBuiltinMaps = !$ExcludeBuiltinMaps
     Assert-ServerNotRunning @(
         (Join-Path $release 'ETS2_Telemetry_Server.exe'),
         (Join-Path $release 'plugins/scs-telemetry.dll')
@@ -611,15 +673,22 @@ try {
         Build-MapGenerator $vs.Install $vs.MsBuild (Join-Path $stage 'tools') 'Rebuild' | Out-Null
     }
 
-    Write-Host '[3/4] Copying the dashboard and game maps...'
-    $assets = Get-CoreOverlayAssets
+    Write-Host $(if ($includeBuiltinMaps) { '[3/4] Copying the dashboard and game maps...' } else { '[3/4] Copying the dashboard (excluding built-in map tiles)...' })
+    $assets = Get-CoreOverlayAssets $includeBuiltinMaps
     foreach ($asset in $assets) {
         if (!(Test-Path -LiteralPath (Join-Path $overlaySource $asset) -PathType Leaf)) { throw "Missing dashboard asset: $asset" }
     }
-    & robocopy.exe $overlaySource (Join-Path $stage 'overlay') /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP
+    $robocopyArgs = @($overlaySource, (Join-Path $stage 'overlay'), '/E', '/R:1', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
+    if (!$includeBuiltinMaps) {
+        $robocopyArgs += '/XD', (Join-Path $overlaySource 'map\maps\ets2\tiles'), (Join-Path $overlaySource 'map\maps\ats\tiles')
+    }
+    & robocopy.exe @robocopyArgs
     if ($LASTEXITCODE -ge 8) { throw "Dashboard copy failed ($LASTEXITCODE)." }
     foreach ($asset in $assets) {
         if (!(Test-Path -LiteralPath (Join-Path $stage "overlay/$asset") -PathType Leaf)) { throw "Missing copied asset: $asset" }
+    }
+    if (!$includeBuiltinMaps) {
+        Assert-NoBuiltinMapTiles (Join-Path $stage 'overlay')
     }
 
     Write-Host '[4/4] Publishing the verified distribution (single previous-release backup slot)...'
@@ -648,6 +717,7 @@ try {
         cppHash = $cppHash
         csHash = $csHash
         mapGenHash = $mapGenHash
+        includeBuiltinMaps = $includeBuiltinMaps
     }
     Save-JsonFile $overlayManifestPath @{ updatedAtUtc = [DateTime]::UtcNow.ToString('o'); files = $overlayManifest }
     Clear-Directory $build

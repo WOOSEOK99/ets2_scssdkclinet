@@ -155,6 +155,14 @@ namespace SCSSdkClient.Demo {
             return ReadBuiltinMetadata(g);
         }
 
+        public bool HasBuiltinMap(string game) {
+            string g = NormalizeGame(game);
+            if (g == null) return false;
+            string key = g.ToLowerInvariant();
+            string sample = key == "ets2" ? Path.Combine("0", "0", "0.png") : Path.Combine("0", "0_0.png");
+            return File.Exists(Path.Combine(_overlayRoot, "map", "maps", key, "tiles", sample));
+        }
+
         private object ReadBuiltinMetadata(string game) {
             string key = game.ToLowerInvariant();
             string baseDir = Path.Combine(_overlayRoot, "map", "maps", key);
@@ -168,7 +176,7 @@ namespace SCSSdkClient.Demo {
             }
             bool isEts2 = key == "ets2";
             string sample = isEts2 ? "0/0/0.png" : "0/0_0.png";
-            bool available = File.Exists(Path.Combine(baseDir, "tiles", sample));
+            bool available = HasBuiltinMap(game);
             return new {
                 schemaVersion = 1,
                 source = "builtin",
