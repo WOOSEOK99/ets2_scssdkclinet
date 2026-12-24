@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>대시보드 기기 접속</title>
+    <style>
+        body { margin: 20px auto; padding: 0 14px; max-width: 640px; background: #0f1115; color: #f3f4f6; font: 16px system-ui, sans-serif; }
+        a { color: #93c5fd; overflow-wrap: anywhere; }
+        section { background: #1a1d24; border-radius: 8px; padding: 14px; margin-bottom: 10px; }
+        .qr { width: max-content; background: white; padding: 12px; margin-top: 12px; }
+        #mobile-message { color: #fbbf24; }
+    </style>
+</head>
+<body>
+    <h1>대시보드 기기 접속</h1>
+    <p>PC와 같은 네트워크에 연결한 기기에서 주소를 열거나 QR을 스캔하세요.</p>
+    <div id="mobile-addresses"></div>
+    <p id="mobile-message" role="status"></p>
+    <p><a href="/">대시보드 열기</a></p>
+    <script src="/vendor/qrcode.min.js"></script>
+    <script src="/connect.js"></script>
+</body>
+</html>

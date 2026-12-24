@@ -5,6 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ETS2/ATS Telemetry Dashboard Pro</title>
+    <link rel="icon" href="data:,">
     <!-- OpenLayers (지역 파일) -->
     <script src="/map/maps/ets2/js/ol.js"></script>
     <style>
@@ -515,6 +516,7 @@
             }
         }
     </style>
+    <link rel="stylesheet" href="/layout.css">
 </head>
 
 <body>
@@ -527,7 +529,9 @@
         <div class="status-container">
             <span id="ws-status" class="badge">서버 연결 중...</span>
             <span id="sdk-status" class="badge">SDK OFF</span>
-            <button class="btn-settings" onclick="openSettings()">⚙️ UI 설정</button>
+            <span id="game-process-status" class="badge">게임 확인 중</span>
+            <button class="btn-settings" id="layout-drive" type="button" hidden>편집 종료</button>
+            <button class="btn-settings" id="layout-open" type="button">설정</button>
         </div>
     </header>
 
@@ -709,11 +713,15 @@
         <div class="col">
             <!-- 5. 내비게이션 -->
             <div class="panel" id="panel-nav" style="flex: 2.5; display: flex; flex-direction: column; padding: 8px;">
-                <div class="panel-title" style="flex-shrink:0; display:flex; justify-content:space-between; align-items:center;">내비게이션
-                    <button id="map-track-btn" onclick="setTrackingState(!g_behavior_center_on_player)" style="font-size:11px; padding:3px 8px; border-radius:4px; border:none; cursor:pointer; background:rgba(16,185,129,0.8); color:#fff; font-weight:bold;">🎯 추적 중</button>
+                <div class="panel-title">내비게이션 <span id="map-version"></span></div>
+                <div class="map-actions">
+                    <button id="map-track-btn" class="btn-settings" type="button" aria-pressed="true">추적 중</button>
+                    <button id="map-zoom-in" class="btn-settings" type="button" aria-label="지도 확대">+</button>
+                    <button id="map-zoom-out" class="btn-settings" type="button" aria-label="지도 축소">−</button>
+                    <button id="map-clear-trail" class="btn-settings" type="button">경로 초기화</button>
                 </div>
-                <!-- 지도 컨테이너 -->
-                <div id="ets2map" style="flex: 1; min-height: 0; border-radius: 6px; overflow: hidden; background: #15181e; position: relative;">
+                <div id="ets2map" style="flex: 1; min-height: 80px; border-radius: 6px; overflow: hidden; background: #15181e; position: relative;">
+                    <div id="map-availability">게임 연결 대기</div>
                 </div>
                 <!-- 하단 정보 -->
                 <div style="flex-shrink: 0; display: flex; align-items: center; margin-top: 6px;">
@@ -880,67 +888,39 @@
     <div class="toast-container" id="toast-container"></div>
 
     <!-- UI 설정 모달 -->
-    <div class="modal-overlay" id="settings-modal">
-        <div class="modal-content">
-            <h3 style="margin-bottom: 20px; border-bottom: 1px solid #333; padding-bottom: 10px;">표시할 패널 설정</h3>
-
-            <div class="setting-item"><label for="chk-cluster">주행 클러스터</label><input type="checkbox" id="chk-cluster"
-                    class="panel-toggle" data-target="panel-cluster"></div>
-            <div class="setting-item"><label for="chk-nav">내비게이션</label><input type="checkbox" id="chk-nav"
-                    class="panel-toggle" data-target="panel-nav"></div>
-            <div class="setting-item"><label for="chk-job">운송 작업</label><input type="checkbox" id="chk-job"
-                    class="panel-toggle" data-target="panel-job"></div>
-            <div class="setting-item"><label for="chk-damage">차량 파손도</label><input type="checkbox" id="chk-damage"
-                    class="panel-toggle" data-target="panel-damage"></div>
-            <div class="setting-item"><label for="chk-lights">자동차 라이트</label><input type="checkbox" id="chk-lights"
-                    class="panel-toggle" data-target="panel-lights"></div>
-            <div class="setting-item"><label for="chk-warnings">시스템 경고</label><input type="checkbox" id="chk-warnings"
-                    class="panel-toggle" data-target="panel-warnings"></div>
-
-            <button class="btn-settings" style="width: 100%; margin-top: 20px; padding: 10px;"
-                onclick="closeSettings()">저장 및 닫기</button>
+    <dialog id="settings-modal" class="dashboard-dialog" aria-labelledby="settings-title">
+        <h2 id="settings-title">대시보드 설정</h2>
+        <div class="settings-actions">
+            <label for="layout-profile">프로필</label><select id="layout-profile"></select>
+            <span id="layout-viewport"></span>
         </div>
-    </div>
-
+        <div class="settings-actions">
+            <button id="layout-new" type="button" class="btn-settings">새 프로필</button>
+            <button id="layout-rename" type="button" class="btn-settings">이름 변경</button>
+            <button id="layout-copy" type="button" class="btn-settings">복제</button>
+            <button id="layout-delete" type="button" class="btn-settings">삭제</button>
+        </div>
+        <div class="settings-actions">
+            <button id="layout-edit" type="button" class="btn-settings">레이아웃 편집</button>
+            <button id="layout-reset" type="button" class="btn-settings">기본 배치 복원</button>
+            <button id="layout-export" type="button" class="btn-settings">JSON 내보내기</button>
+            <label for="layout-import">JSON 가져오기</label><input type="file" id="layout-import" accept=".json,application/json">
+        </div>
+        <p id="layout-message" role="status"></p>
+        <details open><summary>위젯</summary><div id="widget-settings"></div></details>
+        <details><summary>스마트 경고</summary><div id="smart-warning-settings"></div></details>
+        <div class="settings-actions">
+            <button id="dashboard-fullscreen" type="button" class="btn-settings">전체 화면</button>
+            <a href="/connect.html" class="btn-settings" target="_blank" rel="noopener">기기 접속 QR</a>
+            <button id="dashboard-journal" type="button" class="btn-settings">운송 일지</button>
+            <button id="layout-close" type="button" class="btn-settings">닫기</button>
+        </div>
+    </dialog>
+    <script src="/journal.js"></script>
+    <script src="/metrics.js"></script>
+    <script src="/layout.js"></script>
+    <script src="/navigation.js"></script>
     <script>
-        // --- 설정 관리 (LocalStorage) ---
-        const defaultSettings = {
-            "panel-cluster": true,
-            "panel-nav": true, "panel-job": true, "panel-damage": true,
-            "panel-lights": true, "panel-warnings": true
-        };
-
-        function loadSettings() {
-            const saved = JSON.parse(localStorage.getItem('dashboard_pro_settings') || 'null') || defaultSettings;
-            document.querySelectorAll('.panel-toggle').forEach(chk => {
-                const targetId = chk.getAttribute('data-target');
-                chk.checked = saved[targetId] !== undefined ? saved[targetId] : defaultSettings[targetId];
-                chk.addEventListener('change', saveSettings);
-                applyVisibility(targetId, chk.checked);
-            });
-        }
-
-        function saveSettings() {
-            const current = {};
-            document.querySelectorAll('.panel-toggle').forEach(chk => {
-                const targetId = chk.getAttribute('data-target');
-                current[targetId] = chk.checked;
-                applyVisibility(targetId, chk.checked);
-            });
-            localStorage.setItem('dashboard_pro_settings', JSON.stringify(current));
-        }
-
-        function applyVisibility(id, isVisible) {
-            const el = document.getElementById(id);
-            if (el) {
-                if (isVisible) el.classList.remove('hidden');
-                else el.classList.add('hidden');
-            }
-        }
-
-        function openSettings() { document.getElementById('settings-modal').classList.add('active'); }
-        function closeSettings() { document.getElementById('settings-modal').classList.remove('active'); }
-
         // --- 헬퍼 함수 ---
         function formatTime(m) { if (m < 0) return "초과 " + Math.abs(m) + "분"; const h = Math.floor(m / 60); return h > 0 ? `${h}시간 ${m % 60}분` : `${m}분`; }
         function formatSec(s) { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h > 0 ? `${h}시간 ${m}분` : `${m}분`; }
@@ -955,6 +935,7 @@
             if (events.train && !prevEvents.train) showToast("🚆 유로터널/열차에 탑승했습니다.", "#10b981");
             if (events.refuelPayed && !prevEvents.refuelPayed) showToast("⛽ 주유 결제가 완료되었습니다.", "#f59e0b");
             if (events.jobDelivered && !prevEvents.jobDelivered) showToast("📦 화물 배달을 성공적으로 완료했습니다!", "#10b981");
+            if (events.jobCancelled && !prevEvents.jobCancelled) showToast("운송 작업을 취소했습니다.", "#b45309");
             prevEvents = { ...events };
         }
 
@@ -971,15 +952,25 @@
         // --- 메인 업데이트 로직 ---
         function updateUI(data) {
             if (!data || !data.system) return;
+            document.body.classList.toggle('dashboard-offline', !data.system.sdkActive);
 
             document.getElementById("connection-status").className = data.system.sdkActive ? "connected" : "disconnected";
             document.getElementById("sdk-status").textContent = data.system.sdkActive ? "SDK ON" : "SDK OFF";
             document.getElementById("sdk-status").className = data.system.sdkActive ? "badge active" : "badge";
             document.getElementById("paused-badge").style.display = data.system.gamePaused ? "inline-block" : "none";
 
-            if (!data.system.sdkActive) return;
+            const process = document.getElementById("game-process-status");
+            process.textContent = data.system.gameRunning ? "게임 실행 중" : "게임 미실행";
+            process.className = data.system.gameRunning ? "badge active" : "badge";
+            DashboardMetrics.update(data);
+            DashboardNavigation.update(data);
+            if (!data.system.sdkActive) {
+                document.getElementById("game-title").textContent = "ETS2/ATS Dashboard";
+                prevEvents = {};
+                return;
+            }
 
-            document.getElementById("game-title").textContent = data.system.game || "ETS2/ATS";
+            document.getElementById("game-title").textContent = (data.system.simulated ? "모의 데이터 · " : "") + (data.system.game || "ETS2/ATS");
             document.getElementById("info-truck").textContent = `${data.truck.config.truckBrand} ${data.truck.config.truckModel}`;
 
             const t = data.truck;
@@ -1004,7 +995,7 @@
             document.getElementById("rpm-gauge").style.strokeDashoffset = arcLength - (rpm / maxRpm) * arcLength;
             // 트럭의 경우 보통 x100 RPM 단위를 사용하므로 100으로 나누어 소수점 1자리까지 표시합니다 (예: 1500 -> 15.0)
             document.getElementById("truck-rpm").textContent = (t.rpm / 100).toFixed(1);
-            document.getElementById("truck-rpm-max").textContent = `MAX: ${Math.round(maxRpm / 100)}`;
+            document.getElementById("truck-rpm-max").textContent = t.config.maxRpm > 0 ? `MAX: ${Math.round(maxRpm / 100)}` : 'MAX: —';
 
             // 2. Controls & Air/Retarder Info
             document.getElementById("info-air").textContent = `${t.brake.airPressure.toFixed(1)} PSI`;
@@ -1037,11 +1028,6 @@
             document.getElementById("nav-distance").textContent = nav.distanceM >= 1000 ? (nav.distanceM / 1000).toFixed(1) + " km" : Math.round(nav.distanceM) + " m";
             document.getElementById("nav-time").textContent = formatSec(nav.timeRemainingSec);
 
-            // 지도 위치 업데이트
-            if (t.position) {
-                updateMap(t.position.x, t.position.z, t.position.heading, Math.abs(t.speed.kph));
-            }
-
             // 4. Job
             const jobActiveContent = document.getElementById("job-active-content");
             const jobInactiveContent = document.getElementById("job-inactive-content");
@@ -1051,8 +1037,8 @@
                 document.getElementById("job-route").textContent = `${data.job.source.city} → ${data.job.destination.city}`;
                 document.getElementById("job-cargo").textContent = data.job.cargo.name;
                 document.getElementById("job-mass").textContent = (data.job.cargo.massKg / 1000).toFixed(1) + " t";
-                document.getElementById("job-income").textContent = "€ " + data.job.income.toLocaleString();
-                document.getElementById("job-delivery").textContent = formatTime(data.job.deliveryTime.remainingMin);
+                document.getElementById("job-income").textContent = (data.system.game === "ATS" ? "$ " : "€ ") + data.job.income.toLocaleString();
+                document.getElementById("job-delivery").textContent = data.job.deliveryTime.value > 0 ? formatTime(data.job.deliveryTime.remainingMin) : '—';
             } else {
                 if (jobActiveContent) jobActiveContent.style.display = "none";
                 if (jobInactiveContent) jobInactiveContent.style.display = "flex";
@@ -1061,11 +1047,11 @@
             // 5. Fuel
             const fuelBar = document.getElementById("fuel-bar");
             if(fuelBar) {
-                document.getElementById("fuel-text").textContent = `${Math.round(t.fuel.amount)}L (${Math.round(t.fuel.range)}km)`;
-                fuelBar.style.width = `${Math.min((t.fuel.amount / t.fuel.capacity) * 100, 100)}%`;
+                document.getElementById("fuel-text").textContent = t.fuel.capacity > 0 ? `${Math.round(t.fuel.amount)}L (${Math.round(t.fuel.range)}km)` : '—';
+                fuelBar.style.width = `${t.fuel.capacity > 0 ? Math.min((t.fuel.amount / t.fuel.capacity) * 100, 100) : 0}%`;
                 fuelBar.className = t.fuel.warning ? "gauge-inner warning" : "gauge-inner";
-                document.getElementById("adblue-text").textContent = `${Math.round(t.adblue.amount)}L`;
-                document.getElementById("adblue-bar").style.width = `${Math.min((t.adblue.amount / t.adblue.capacity) * 100, 100)}%`;
+                document.getElementById("adblue-text").textContent = t.adblue.capacity > 0 ? `${Math.round(t.adblue.amount)}L` : '—';
+                document.getElementById("adblue-bar").style.width = `${t.adblue.capacity > 0 ? Math.min((t.adblue.amount / t.adblue.capacity) * 100, 100) : 0}%`;
                 document.getElementById("adblue-bar").className = t.adblue.warning ? "gauge-inner warning" : "gauge-inner";
                 document.getElementById("truck-odometer").textContent = t.odometer.toFixed(1) + " km";
             }
@@ -1150,170 +1136,32 @@
 
         // --- WebSocket ---
         function connect() {
-            const ws = new WebSocket("ws://127.0.0.1:25555/");
+            const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+            const ws = new WebSocket(scheme + "//" + location.host + "/");
             ws.onopen = () => {
                 document.getElementById("ws-status").textContent = "서버 연결됨";
                 document.getElementById("ws-status").className = "badge active";
             };
-            ws.onmessage = (e) => { try { updateUI(JSON.parse(e.data)); } catch (err) { } };
+            ws.onmessage = (e) => { try { updateUI(JSON.parse(e.data)); } catch (err) { console.error(err); } };
             ws.onclose = () => {
+                document.body.classList.add('dashboard-offline');
                 document.getElementById("connection-status").className = "disconnected";
                 document.getElementById("ws-status").textContent = "재연결 중...";
                 document.getElementById("ws-status").className = "badge warning";
                 document.getElementById("sdk-status").textContent = "SDK OFF";
                 document.getElementById("sdk-status").className = "badge";
+                document.getElementById("game-process-status").textContent = "게임 상태 미확인";
+                document.getElementById("game-process-status").className = "badge";
+                document.getElementById("paused-badge").style.display = "none";
+                DashboardMetrics.update(null);
+                DashboardNavigation.update(null);
+                prevEvents = {};
                 setTimeout(connect, 3000);
             };
         }
 
-        // --- ETS2 Map (OpenLayers) ---
-        var MAX_X = 131072;
-        var MAX_Y = 131072;
-        var g_map = null;
-        var g_playerFeature = null;
-        var g_playerIcon = null;
-        var g_behavior_center_on_player = true;
-        var g_tracking_paused_timer = null;
-        var g_is_programmatic_move = false;
-
-        // TileMapInfo.json 데이터
-        var game_x1 = -94621.8047;
-        var game_x2 = 79370.13;
-        var game_y1 = -80209.1641;
-        var game_y2 = 93782.77;
-        var game_x_range = game_x2 - game_x1;
-        var game_y_range = game_y2 - game_y1;
-
-        function game_coord_to_pixels(x, z) {
-            // 새 맵 좌표 변환 공식
-            var px = ((x - game_x1) / game_x_range) * MAX_X;
-            var py = ((z - game_y1) / game_y_range) * MAX_Y;
-            
-            // OpenLayers 좌표계에 맞게 Y 반전 (Y축은 위로 갈수록 증가)
-            return [px, MAX_Y - py];
-        }
-
-
-
-        function setTrackingState(tracking) {
-            g_behavior_center_on_player = tracking;
-            var btn = document.getElementById('map-track-btn');
-            if (btn) {
-                btn.textContent = tracking ? '🎯 추적 중' : '🔓 추적 해제';
-                btn.style.background = tracking ? 'rgba(16,185,129,0.8)' : 'rgba(239,68,68,0.8)';
-            }
-        }
-
-        function pauseTrackingTemporarily() {
-            if (g_is_programmatic_move) return;
-            if (g_behavior_center_on_player) {
-                setTrackingState(false);
-            }
-            // 5초 후 자동으로 추적 재개
-            if (g_tracking_paused_timer) clearTimeout(g_tracking_paused_timer);
-            g_tracking_paused_timer = setTimeout(function() {
-                setTrackingState(true);
-            }, 5000);
-        }
-
-        function initMap() {
-            if (typeof ol === 'undefined') { console.warn('OpenLayers not loaded'); return; }
-
-            var projection = new ol.proj.Projection({
-                code: 'ETS2',
-                units: 'pixels',
-                extent: [0, 0, MAX_X, MAX_Y],
-                worldExtent: [0, 0, MAX_X, MAX_Y]
-            });
-            ol.proj.addProjection(projection);
-
-            var custom_tilegrid = new ol.tilegrid.TileGrid({
-                extent: [0, 0, MAX_X, MAX_Y],
-                minZoom: 0,
-                origin: [0, MAX_Y],
-                tileSize: [512, 512],
-                resolutions: (function() {
-                    var r = [];
-                    for (var z = 0; z <= 8; ++z) r[z] = Math.pow(2, 8 - z);
-                    return r;
-                })()
-            });
-
-            g_playerIcon = new ol.style.Icon({
-                anchor: [0.5, 39],
-                anchorXUnits: 'fraction',
-                anchorYUnits: 'pixels',
-                rotateWithView: true,
-                src: '/map/img/player_proportions.png'
-            });
-
-            g_playerFeature = new ol.Feature({ geometry: new ol.geom.Point([MAX_X/2, MAX_Y/2]) });
-            g_playerFeature.setStyle(new ol.style.Style({ image: g_playerIcon }));
-
-            var featureSource = new ol.source.Vector({ features: [g_playerFeature], wrapX: false });
-            var vectorLayer = new ol.layer.Vector({ source: featureSource });
-
-            var tileLayer = new ol.layer.Tile({
-                extent: [0, 0, MAX_X, MAX_Y],
-                source: new ol.source.XYZ({
-                    projection: projection,
-                    url: '/map/maps/ets2/tiles/{z}/{x}/{y}.png',
-                    tileSize: [512, 512],
-                    tileGrid: custom_tilegrid,
-                    wrapX: false,
-                    minZoom: 2,
-                    maxZoom: 8
-                })
-            });
-
-            g_map = new ol.Map({
-                target: 'ets2map',
-                controls: [],
-                interactions: ol.interaction.defaults(),
-                layers: [tileLayer, vectorLayer],
-                view: new ol.View({
-                    projection: projection,
-                    extent: [0, 0, MAX_X, MAX_Y],
-                    center: [MAX_X/2, MAX_Y/2],
-                    minZoom: 2,
-                    maxZoom: 8,
-                    zoom: 5
-                })
-            });
-
-            // 사용자가 드래그로 지도 이동 시 5초간 추적 일시정지
-            g_map.on('pointerdrag', function() {
-                pauseTrackingTemporarily();
-            });
-        }
-
-        function updateMap(lon, lat, rot, speed) {
-            if (!g_map || !g_playerFeature) return;
-            var map_coords = game_coord_to_pixels(lon, lat);
-            var rad = rot * Math.PI * 2;
-
-            g_playerFeature.getGeometry().setCoordinates(map_coords);
-            g_playerIcon.setRotation(-rad);
-
-
-
-            if (g_behavior_center_on_player) {
-                g_is_programmatic_move = true;
-                var height = g_map.getSize() ? g_map.getSize()[1] : 300;
-                var max_ahead = height / 3.0 * g_map.getView().getResolution();
-                var amount_ahead = Math.max(-max_ahead, Math.min(speed * 0.25, max_ahead));
-                var ahead_coords = [
-                    map_coords[0] + Math.sin(-rad) * amount_ahead,
-                    map_coords[1] + Math.cos(-rad) * amount_ahead
-                ];
-                g_map.getView().setCenter(ahead_coords);
-                g_map.getView().setRotation(rad);
-                g_is_programmatic_move = false;
-            }
-        }
-
-        loadSettings();
-        initMap();
+        DashboardLayout.init();
+        DashboardNavigation.init();
         connect();
     </script>
 </body>
