@@ -38,6 +38,7 @@
             const panel = add(id, title, { minW: fields.length > 2 ? 3 : 2, minH: Math.max(2, Math.ceil(fields.length / 2)), large: fields.length === 1, ...options });
             const container = document.createElement('div');
             container.className = 'widget-contents';
+            container.style.setProperty('--rows', fields.length);
             panel.append(container);
             rows.set(id, {
                 getters,

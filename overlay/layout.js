@@ -23,6 +23,8 @@
     let editing = false;
     let viewport;
     let drag;
+    let rendered;
+    let rowStep, rowGap;
 
     function element(tag, text, className) {
         const node = document.createElement(tag);
@@ -59,7 +61,7 @@
             handle.addEventListener('pointercancel', e => finishDrag(e, false));
             handle.addEventListener('lostpointercapture', e => finishDrag(e, false));
         }
-        widgets.set(id, { title, panel, minW: 2, minH: 2, ...options });
+        widgets.set(id, { title, panel, heading, minW: 2, minH: 2, ...options });
         grid.append(panel);
         return panel;
     }
@@ -161,10 +163,46 @@
         return current.layouts[viewport] ||= defaultLayout(current.kind, sizes[viewport]);
     }
 
+    // Keep temporary space for long readings out of saved profiles.
+    function positionWidgets() {
+        const expanded = rendered.some(item => widgets.get(item.id).extraRows);
+        const layout = expanded ? fit(rendered.map(item => ({
+            ...item, h: item.h + widgets.get(item.id).extraRows
+        }))) : rendered;
+        for (const item of layout) {
+            widgets.get(item.id).panel.style.gridRow = (item.y + 1) + ' / span ' + item.h;
+        }
+    }
+
+    function fitText(widget) {
+        const { panel, content, heading, rows } = widget;
+        if (!panel.clientWidth) return;
+        const style = getComputedStyle(panel);
+        const available = rows * rowStep - rowGap - heading.offsetHeight
+            - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - parseFloat(style.rowGap);
+        content.style.removeProperty('--fit-size');
+        const text = content.querySelector('.widget-reading') || content;
+        const textStyle = getComputedStyle(text);
+        let size = parseFloat(textStyle.fontSize);
+        const minimum = parseFloat(textStyle.getPropertyValue('--min-font'));
+        while (content.offsetHeight > available && size > minimum) {
+            size = Math.max(minimum, Math.floor(size * available / content.offsetHeight));
+            content.style.setProperty('--fit-size', size + 'px');
+        }
+        const extraRows = Math.max(0, Math.ceil((content.offsetHeight - available) / rowStep));
+        if (widget.extraRows === extraRows) return;
+        widget.extraRows = extraRows;
+        positionWidgets();
+    }
+
     function paint(layout = items()) {
+        rendered = layout;
         const byId = new Map(layout.map(item => [item.id, item]));
         grid.style.setProperty('--widget-columns', sizes[viewport]);
-        grid.style.setProperty('--widget-row', Math.max(31, Math.min(75, Math.floor((window.innerHeight - 166) / 10))) + 'px');
+        grid.style.setProperty('--widget-row', Math.max(37, Math.min(75, Math.floor((window.innerHeight - 166) / 10))) + 'px');
+        const style = getComputedStyle(grid);
+        rowGap = parseFloat(style.rowGap);
+        rowStep = parseFloat(style.gridAutoRows) + rowGap;
         for (const [id, widget] of widgets) {
             const item = byId.get(id);
             const panel = widget.panel;
@@ -172,9 +210,12 @@
             panel.classList.toggle('widget-large', Boolean(item?.large));
             if (!item) continue;
             panel.style.gridColumn = (item.x + 1) + ' / span ' + item.w;
-            panel.style.gridRow = (item.y + 1) + ' / span ' + item.h;
+            widget.rows = item.h;
+            widget.extraRows = 0;
+            widget.content?.style.removeProperty('--fit-size');
             panel.style.setProperty('--widget-accent', item.color || 'var(--accent-blue)');
         }
+        positionWidgets();
         document.dispatchEvent(new Event('dashboardlayout'));
     }
 
@@ -370,6 +411,14 @@
         for (const [id, title, , minW, minH] of legacy) register(id, title, { panel: $('panel-' + id), minW, minH });
         grid.querySelectorAll('.col').forEach(column => column.remove());
         window.DashboardMetrics.register(register);
+        for (const widget of widgets.values()) {
+            widget.content = widget.panel.querySelector('.widget-contents');
+            if (!widget.content) continue;
+            const observer = new ResizeObserver(() => fitText(widget));
+            observer.observe(widget.panel);
+            observer.observe(widget.content);
+            observer.observe(widget.heading);
+        }
         state = load();
         refreshViewport();
         window.addEventListener('resize', refreshViewport);

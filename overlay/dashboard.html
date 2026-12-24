@@ -121,12 +121,9 @@
         .panel {
             background: var(--panel-bg);
             border-radius: 8px;
-            padding: 12px;
             display: flex;
             flex-direction: column;
-            gap: 8px;
             transition: opacity 0.2s;
-            min-height: 0;
         }
 
         .panel.hidden {
@@ -134,13 +131,9 @@
         }
 
         .panel-title {
-            font-size: 13px;
             color: var(--text-muted);
             text-transform: uppercase;
-            letter-spacing: 1px;
             border-bottom: 1px solid #2d3139;
-            padding-bottom: 5px;
-            margin-bottom: 5px;
             flex-shrink: 0;
         }
 
@@ -148,8 +141,6 @@
         .info-row {
             display: flex;
             justify-content: space-between;
-            font-size: 13px;
-            padding: 3px 0;
             border-bottom: 1px solid #232730;
         }
 
@@ -166,20 +157,16 @@
             display: flex;
             justify-content: space-around;
             align-items: center;
-            flex: 1;
-            min-height: 0;
         }
 
         .gauge-wrapper {
             position: relative;
-            width: 200px;
-            height: 200px;
         }
 
         .gauge-svg {
-            transform: rotate(135deg);
             width: 100%;
             height: 100%;
+            display: block;
         }
 
         .gauge-center {
@@ -194,18 +181,14 @@
             align-items: center;
         }
 
-        /* Speedometer Layering (Scaled for 320px) */
         .speed-cruise {
-            font-size: 24px;
             font-weight: bold;
             color: var(--accent-green);
-            margin-bottom: -5px;
             z-index: 2;
             text-shadow: 0 0 5px rgba(16, 185, 129, 0.5);
         }
 
         .speed-num {
-            font-size: 110px;
             font-weight: 900;
             line-height: 1.0;
             color: var(--text-main);
@@ -214,24 +197,18 @@
         }
 
         .speed-gear {
-            font-size: 48px;
             font-weight: 900;
             color: var(--accent-blue);
-            margin-top: -10px;
             z-index: 2;
             text-shadow: 0 0 8px rgba(59, 130, 246, 0.5);
         }
 
         .speed-unit {
-            font-size: 20px;
             color: var(--text-muted);
-            margin-top: 5px;
             z-index: 2;
         }
 
-        /* RPM Layering (Scaled for 160px) */
         .rpm-val {
-            font-size: 40px;
             font-weight: 900;
             color: var(--text-main);
             line-height: 1.2;
@@ -239,33 +216,26 @@
         }
 
         .rpm-unit {
-            font-size: 14px;
             color: var(--text-muted);
             font-weight: bold;
         }
 
         .rpm-max {
-            font-size: 11px;
             color: var(--text-muted);
-            margin-top: 2px;
         }
 
         /* Progress Gauges (Linear) */
         .gauge-item {
             display: flex;
             flex-direction: column;
-            gap: 4px;
         }
 
         .gauge-meta {
             display: flex;
             justify-content: space-between;
-            font-size: 12px;
         }
 
         .gauge-outer {
-            width: 100%;
-            height: 10px;
             background: var(--gauge-bg);
             border-radius: 5px;
             overflow: hidden;
@@ -273,8 +243,6 @@
         }
 
         .gauge-inner {
-            width: 0%;
-            height: 100%;
             background: var(--accent-green);
             transition: width 0.1s linear;
         }
@@ -286,8 +254,6 @@
         /* Light/Warn Icons */
         .grid-icons {
             display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 8px;
             text-align: center;
         }
 
@@ -296,9 +262,7 @@
             justify-content: center;
             align-items: center;
             background: #232730;
-            padding: 8px 4px;
             border-radius: 4px;
-            font-size: 12px;
             font-weight: bold;
             color: var(--light-off);
             transition: all 0.2s;
@@ -332,28 +296,22 @@
         /* Nav */
         .nav-grid {
             display: grid;
-            grid-template-columns: 80px 1fr;
-            gap: 15px;
             align-items: center;
         }
 
         .speed-limit-sign {
-            width: 60px;
-            height: 60px;
             border-radius: 50%;
             background: white;
-            border: 6px solid var(--accent-red);
+            border: 0.28em solid var(--accent-red);
             color: black;
             display: flex;
             justify-content: center;
             align-items: center;
-            font-size: 22px;
             font-weight: bold;
             margin: auto;
         }
 
         .speed-limit-none {
-            font-size: 12px;
             text-align: center;
             color: var(--text-muted);
         }
@@ -367,7 +325,6 @@
             flex: 1;
             background: #15181e;
             border-radius: 8px;
-            overflow: hidden;
             min-height: 0;
         }
 
@@ -540,12 +497,12 @@
         <!-- LEFT COLUMN -->
         <div class="col">
             <!-- 1. 메인 클러스터 -->
-            <div class="panel" id="panel-cluster" style="flex: 2; display: flex; flex-direction: column;">
+            <div class="panel" id="panel-cluster">
                 <div class="panel-title">주행 클러스터</div>
                 <div class="cluster-container">
 
                     <!-- Speedometer -->
-                    <div class="gauge-wrapper" style="width: 320px; height: 320px;">
+                    <div class="gauge-wrapper">
                         <svg viewBox="0 0 200 200" class="gauge-svg">
                             <defs>
                                 <linearGradient id="speed-grad" x1="0%" y1="100%" x2="100%" y2="0%">
@@ -554,9 +511,9 @@
                                 </linearGradient>
                             </defs>
                             <!-- Arc length = 400.553 (270 degrees on r=85) -->
-                            <circle cx="100" cy="100" r="85" fill="none" stroke="var(--gauge-bg)" stroke-width="14"
+                            <circle cx="100" cy="100" r="85" transform="rotate(135 100 100)" fill="none" stroke="var(--gauge-bg)" stroke-width="14"
                                 stroke-dasharray="400.553 534.071" stroke-dashoffset="0" stroke-linecap="round" />
-                            <circle id="speed-gauge" cx="100" cy="100" r="85" fill="none" stroke="url(#speed-grad)"
+                            <circle id="speed-gauge" cx="100" cy="100" r="85" transform="rotate(135 100 100)" fill="none" stroke="url(#speed-grad)"
                                 stroke-width="14" stroke-dasharray="400.553 534.071" stroke-dashoffset="400.553"
                                 stroke-linecap="round" style="transition: stroke-dashoffset 0.1s linear;" />
                         </svg>
@@ -569,9 +526,9 @@
                     </div>
 
                     <!-- RPM + 연료 정보를 세로로 묶음 -->
-                    <div style="display: flex; flex-direction: column; gap: 8px; align-items: center;">
+                    <div class="cluster-secondary">
                         <!-- RPM 게이지 -->
-                        <div class="gauge-wrapper" style="width: 140px; height: 140px;">
+                        <div class="gauge-wrapper">
                             <svg viewBox="0 0 200 200" class="gauge-svg">
                                 <defs>
                                     <linearGradient id="rpm-grad" x1="0%" y1="100%" x2="100%" y2="0%">
@@ -580,9 +537,9 @@
                                         <stop offset="100%" stop-color="#ef4444" />
                                     </linearGradient>
                                 </defs>
-                                <circle cx="100" cy="100" r="85" fill="none" stroke="var(--gauge-bg)" stroke-width="14"
+                                <circle cx="100" cy="100" r="85" transform="rotate(135 100 100)" fill="none" stroke="var(--gauge-bg)" stroke-width="14"
                                     stroke-dasharray="400.553 534.071" stroke-dashoffset="0" stroke-linecap="round" />
-                                <circle id="rpm-gauge" cx="100" cy="100" r="85" fill="none" stroke="url(#rpm-grad)"
+                                <circle id="rpm-gauge" cx="100" cy="100" r="85" transform="rotate(135 100 100)" fill="none" stroke="url(#rpm-grad)"
                                     stroke-width="14" stroke-dasharray="400.553 534.071" stroke-dashoffset="400.553"
                                     stroke-linecap="round" style="transition: stroke-dashoffset 0.1s linear;" />
                             </svg>
@@ -593,20 +550,20 @@
                             </div>
                         </div>
                         <!-- 연료/요소수/주행거리 (RPM 아래) -->
-                        <div style="width: 140px; display: flex; flex-direction: column; gap: 6px; padding: 6px 4px; border-top: 1px solid #2d3139;">
+                        <div class="cluster-stats">
                             <div class="gauge-item">
-                                <div class="gauge-meta" style="font-size: 10px;"><span>디젤 잔량</span><span id="fuel-text">0L (0km)</span></div>
-                                <div class="gauge-outer" style="height:6px;">
+                                <div class="gauge-meta"><span>디젤 잔량</span><span id="fuel-text">0L (0km)</span></div>
+                                <div class="gauge-outer">
                                     <div id="fuel-bar" class="gauge-inner"></div>
                                 </div>
                             </div>
                             <div class="gauge-item">
-                                <div class="gauge-meta" style="font-size: 10px;"><span>요소수</span><span id="adblue-text">0L</span></div>
-                                <div class="gauge-outer" style="height:6px;">
+                                <div class="gauge-meta"><span>요소수</span><span id="adblue-text">0L</span></div>
+                                <div class="gauge-outer">
                                     <div id="adblue-bar" class="gauge-inner" style="background: var(--accent-blue);"></div>
                                 </div>
                             </div>
-                            <div style="display:flex; justify-content:space-between; font-size:10px; color:var(--text-muted);">
+                            <div class="gauge-meta">
                                 <span>주행거리</span><span id="truck-odometer" style="color:var(--text-main); font-weight:bold;">0.0 km</span>
                             </div>
                         </div>
@@ -615,11 +572,11 @@
             </div>
 
             <!-- 상세 파손도 및 제동 상태 (구 운전 조작부 위치) -->
-            <div class="panel" id="panel-damage" style="flex: 1.2; display: flex; flex-direction: column;">
+            <div class="panel" id="panel-damage">
                 <div class="panel-title">차량 파손도 및 제동 상태</div>
-                <div style="display: flex; gap: 15px; flex: 1;">
-                    <div style="flex: 1.5; display: flex; flex-direction: column; gap: 8px; justify-content: center;">
-                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                <div class="damage-layout">
+                    <div class="damage-stats">
+                        <div class="damage-grid">
                             <div class="gauge-item">
                                 <div class="gauge-meta"><span>엔진</span><span id="dmg-engine-txt">0%</span></div>
                                 <div class="gauge-outer">
@@ -644,14 +601,14 @@
                                     <div id="dmg-cabin" class="gauge-inner warning"></div>
                                 </div>
                             </div>
-                            <div class="gauge-item" style="grid-column: span 2;">
+                            <div class="gauge-item wide-gauge">
                                 <div class="gauge-meta"><span>타이어</span><span id="dmg-wheels-txt">0%</span></div>
                                 <div class="gauge-outer">
                                     <div id="dmg-wheels" class="gauge-inner warning"></div>
                                 </div>
                             </div>
                         </div>
-                        <div style="margin-top: 5px; border-top: 1px solid #2d3139; padding-top: 8px;">
+                        <div class="trailer-stats">
                             <div class="gauge-item">
                                 <div class="gauge-meta"><span id="trailer-name">트레일러</span><span
                                         id="dmg-trl-chassis-txt">0%</span></div>
@@ -661,21 +618,19 @@
                             </div>
                         </div>
                     </div>
-                    <div
-                        style="flex: 1; border-left: 1px solid #2d3139; padding-left: 15px; display: flex; flex-direction: column; justify-content: center;">
-                        <div style="display: flex; flex-direction: column; gap: 4px;">
-                            <div class="info-row" style="border: none; padding: 0; font-size: 11px;"><span>에어
+                    <div class="brake-stats">
+                        <div class="brake-info">
+                            <div class="info-row"><span>에어
                                     압력</span><span id="info-air" style="font-weight:bold;">0 PSI</span></div>
-                            <div class="info-row" style="border: none; padding: 0; font-size: 11px;"><span>엔진
+                            <div class="info-row"><span>엔진
                                     브레이크</span><span id="info-motorbrake" style="font-weight:bold;">OFF</span></div>
-                            <div class="info-row" style="border: none; padding: 0; font-size: 11px;">
+                            <div class="info-row">
                                 <span>리타더</span><span id="info-retarder" style="font-weight:bold;">OFF</span></div>
                         </div>
-                        <div
-                            style="margin-top: 8px; border-top: 1px solid #2d3139; padding-top: 8px; display: flex; flex-direction: column; gap: 6px;">
+                        <div class="input-stats">
                             <div class="gauge-item">
-                                <div class="gauge-meta" style="font-size:10px;"><span>스티어링</span></div>
-                                <div class="gauge-outer" style="position: relative; height: 8px;">
+                                <div class="gauge-meta"><span>스티어링</span></div>
+                                <div class="gauge-outer">
                                     <div
                                         style="position: absolute; left: 50%; width: 2px; height: 100%; background: #4b5563; z-index: 2;">
                                     </div>
@@ -685,20 +640,20 @@
                                 </div>
                             </div>
                             <div class="gauge-item">
-                                <div class="gauge-meta" style="font-size:10px;"><span>엑셀 (Throttle)</span></div>
-                                <div class="gauge-outer" style="height: 8px;">
+                                <div class="gauge-meta"><span>엑셀 (Throttle)</span></div>
+                                <div class="gauge-outer">
                                     <div id="bar-throttle" class="gauge-inner"></div>
                                 </div>
                             </div>
                             <div class="gauge-item">
-                                <div class="gauge-meta" style="font-size:10px;"><span>브레이크 (Brake)</span></div>
-                                <div class="gauge-outer" style="height: 8px;">
+                                <div class="gauge-meta"><span>브레이크 (Brake)</span></div>
+                                <div class="gauge-outer">
                                     <div id="bar-brake" class="gauge-inner warning"></div>
                                 </div>
                             </div>
                             <div class="gauge-item">
-                                <div class="gauge-meta" style="font-size:10px;"><span>클러치 (Clutch)</span></div>
-                                <div class="gauge-outer" style="height: 8px;">
+                                <div class="gauge-meta"><span>클러치 (Clutch)</span></div>
+                                <div class="gauge-outer">
                                     <div id="bar-clutch" class="gauge-inner" style="background: var(--accent-orange);">
                                     </div>
                                 </div>
@@ -712,7 +667,7 @@
         <!-- CENTER COLUMN -->
         <div class="col">
             <!-- 5. 내비게이션 -->
-            <div class="panel" id="panel-nav" style="flex: 2.5; display: flex; flex-direction: column; padding: 8px;">
+            <div class="panel" id="panel-nav">
                 <div class="panel-title">내비게이션 <span id="map-version"></span></div>
                 <div class="map-actions">
                     <button id="map-track-btn" class="btn-settings" type="button" aria-pressed="true">추적 중</button>
@@ -720,39 +675,37 @@
                     <button id="map-zoom-out" class="btn-settings" type="button" aria-label="지도 축소">−</button>
                     <button id="map-clear-trail" class="btn-settings" type="button">경로 초기화</button>
                 </div>
-                <div id="ets2map" style="flex: 1; min-height: 80px; border-radius: 6px; overflow: hidden; background: #15181e; position: relative;">
+                <div id="ets2map">
                     <div id="map-availability">게임 연결 대기</div>
                 </div>
                 <!-- 하단 정보 -->
-                <div style="flex-shrink: 0; display: flex; align-items: center; margin-top: 6px;">
-                    <div class="nav-grid" style="width: 100%;">
-                        <div id="speed-limit-container">
-                            <div class="speed-limit-none">제한 없음</div>
-                        </div>
-                        <div style="display: flex; flex-direction: column; gap: 4px;">
-                            <div class="info-row" style="border:none;"><span>남은 거리</span><span id="nav-distance"
-                                    style="font-size: 16px; font-weight: bold; color: var(--accent-blue);">0 km</span></div>
-                            <div class="info-row" style="border:none;"><span>예상 시간</span><span id="nav-time"
-                                    style="font-size: 14px; font-weight: bold;">0분</span></div>
-                        </div>
+                <div class="nav-grid">
+                    <div id="speed-limit-container">
+                        <div class="speed-limit-none">제한 없음</div>
+                    </div>
+                    <div class="nav-info">
+                        <div class="info-row"><span>남은 거리</span><span id="nav-distance"
+                                style="font-weight: bold; color: var(--accent-blue);">0 km</span></div>
+                        <div class="info-row"><span>예상 시간</span><span id="nav-time"
+                                style="font-weight: bold;">0분</span></div>
                     </div>
                 </div>
             </div>
 
             <!-- 6. 운송 작업 -->
-            <div class="panel" id="panel-job" style="flex: 0.6; display: flex; flex-direction: column; padding: 8px;">
-                <div class="panel-title" style="font-size:12px; margin-bottom:4px;">현재 운송 작업</div>
-                <div id="job-active-content" style="flex: 1; display: flex; flex-direction: column; justify-content: space-evenly; gap: 2px;">
-                    <div class="info-row" style="font-size:11px; padding: 2px 0; border-color:#2d3139;"><span>경로</span><span id="job-route" style="font-size:11px;">-</span></div>
-                    <div class="info-row" style="font-size:11px; padding: 2px 0; border-color:#2d3139;"><span>화물</span><span id="job-cargo" style="font-size:11px;">-</span></div>
-                    <div class="info-row" style="font-size:11px; padding: 2px 0; border-color:#2d3139;">
-                        <span>무게</span><span id="job-mass" style="font-size:11px;">0 t</span>
-                        <span style="margin-left:8px; color:var(--text-muted);">|개수익</span><span id="job-income" style="font-size:11px; color:var(--accent-green); font-weight:bold;">0</span>
+            <div class="panel" id="panel-job">
+                <div class="panel-title">현재 운송 작업</div>
+                <div id="job-active-content" class="widget-contents">
+                    <div class="info-row"><span>경로</span><span id="job-route">-</span></div>
+                    <div class="info-row"><span>화물</span><span id="job-cargo">-</span></div>
+                    <div class="info-row">
+                        <span>무게</span><span id="job-mass">0 t</span>
+                        <span style="color:var(--text-muted);">|개수익</span><span id="job-income" style="color:var(--accent-green); font-weight:bold;">0</span>
                     </div>
-                    <div class="info-row" style="font-size:11px; padding: 2px 0; border-color:#2d3139;"><span>납품기한</span><span id="job-delivery" style="font-size:11px;">0분</span></div>
+                    <div class="info-row"><span>납품기한</span><span id="job-delivery">0분</span></div>
                 </div>
-                <div id="job-inactive-content" style="flex: 1; display: none; justify-content: center; align-items: center;">
-                    <span style="color: var(--text-muted); font-size: 13px;">자유 주행 중</span>
+                <div id="job-inactive-content" style="display: none;">
+                    <span style="color: var(--text-muted);">자유 주행 중</span>
                 </div>
             </div>
         </div>
@@ -760,88 +713,85 @@
         <!-- RIGHT COLUMN -->
         <div class="col">
             <!-- 3. 라이트 그래픽 -->
-            <div class="panel" id="panel-lights" style="flex: 1; display: flex; flex-direction: column;">
+            <div class="panel" id="panel-lights">
                 <div class="panel-title">자동차 조명 그래픽</div>
 
-                <div class="car-graphic-container">
-                    <svg viewBox="0 -40 200 450" style="width: auto; height: 85%; max-width: 90%;">
-                        <defs>
-                            <linearGradient id="beamLowGrad" x1="0" y1="1" x2="0" y2="0">
-                                <stop offset="0%" stop-color="rgba(16, 185, 129, 0.6)" />
-                                <stop offset="100%" stop-color="rgba(16, 185, 129, 0)" />
-                            </linearGradient>
-                            <linearGradient id="beamHighGrad" x1="0" y1="1" x2="0" y2="0">
-                                <stop offset="0%" stop-color="rgba(59, 130, 246, 0.7)" />
-                                <stop offset="100%" stop-color="rgba(59, 130, 246, 0)" />
-                            </linearGradient>
-                        </defs>
+                <div class="lights-layout">
+                    <div class="car-graphic-container">
+                        <svg viewBox="0 -40 200 450">
+                            <defs>
+                                <linearGradient id="beamLowGrad" x1="0" y1="1" x2="0" y2="0">
+                                    <stop offset="0%" stop-color="rgba(16, 185, 129, 0.6)" />
+                                    <stop offset="100%" stop-color="rgba(16, 185, 129, 0)" />
+                                </linearGradient>
+                                <linearGradient id="beamHighGrad" x1="0" y1="1" x2="0" y2="0">
+                                    <stop offset="0%" stop-color="rgba(59, 130, 246, 0.7)" />
+                                    <stop offset="100%" stop-color="rgba(59, 130, 246, 0)" />
+                                </linearGradient>
+                            </defs>
 
-                        <!-- Car Body -->
-                        <path d="M50 70 L150 70 L160 110 L160 330 L150 370 L50 370 L40 330 L40 110 Z" fill="#232730"
-                            stroke="#4b5563" stroke-width="3" />
-                        <!-- Cabin -->
-                        <path d="M55 140 L145 140 L140 200 L60 200 Z" fill="#0f1115" stroke="#374151"
-                            stroke-width="2" />
-                        <!-- Bumpers -->
-                        <rect x="50" y="60" width="100" height="12" rx="4" fill="#0f1115" />
-                        <rect x="50" y="368" width="100" height="12" rx="4" fill="#0f1115" />
+                            <!-- Car Body -->
+                            <path d="M50 70 L150 70 L160 110 L160 330 L150 370 L50 370 L40 330 L40 110 Z" fill="#232730"
+                                stroke="#4b5563" stroke-width="3" />
+                            <!-- Cabin -->
+                            <path d="M55 140 L145 140 L140 200 L60 200 Z" fill="#0f1115" stroke="#374151"
+                                stroke-width="2" />
+                            <!-- Bumpers -->
+                            <rect x="50" y="60" width="100" height="12" rx="4" fill="#0f1115" />
+                            <rect x="50" y="368" width="100" height="12" rx="4" fill="#0f1115" />
 
-                        <!-- Light Beams (Opacity toggled) -->
-                        <g id="svg-beamLow-group">
-                            <polygon points="60,60 30,-20 90,-20" fill="url(#beamLowGrad)" />
-                            <polygon points="140,60 110,-20 170,-20" fill="url(#beamLowGrad)" />
-                        </g>
-                        <g id="svg-beamHigh-group">
-                            <polygon points="75,60 45,-60 105,-60" fill="url(#beamHighGrad)" />
-                            <polygon points="125,60 95,-60 155,-60" fill="url(#beamHighGrad)" />
-                        </g>
+                            <!-- Light Beams (Opacity toggled) -->
+                            <g id="svg-beamLow-group">
+                                <polygon points="60,60 30,-20 90,-20" fill="url(#beamLowGrad)" />
+                                <polygon points="140,60 110,-20 170,-20" fill="url(#beamLowGrad)" />
+                            </g>
+                            <g id="svg-beamHigh-group">
+                                <polygon points="75,60 45,-60 105,-60" fill="url(#beamHighGrad)" />
+                                <polygon points="125,60 95,-60 155,-60" fill="url(#beamHighGrad)" />
+                            </g>
 
-                        <!-- Light Nodes -->
-                        <!-- Low Beam -->
-                        <circle id="svg-beamLow-l" cx="60" cy="66" r="5" class="car-light" />
-                        <circle id="svg-beamLow-r" cx="140" cy="66" r="5" class="car-light" />
-                        <!-- High Beam -->
-                        <circle id="svg-beamHigh-l" cx="75" cy="66" r="4" class="car-light" />
-                        <circle id="svg-beamHigh-r" cx="125" cy="66" r="4" class="car-light" />
+                            <!-- Light Nodes -->
+                            <!-- Low Beam -->
+                            <circle id="svg-beamLow-l" cx="60" cy="66" r="5" class="car-light" />
+                            <circle id="svg-beamLow-r" cx="140" cy="66" r="5" class="car-light" />
+                            <!-- High Beam -->
+                            <circle id="svg-beamHigh-l" cx="75" cy="66" r="4" class="car-light" />
+                            <circle id="svg-beamHigh-r" cx="125" cy="66" r="4" class="car-light" />
 
-                        <!-- Blinkers Front -->
-                        <rect id="svg-blinkerL-f" x="42" y="75" width="6" height="12" rx="2" class="car-light" />
-                        <rect id="svg-blinkerR-f" x="152" y="75" width="6" height="12" rx="2" class="car-light" />
+                            <!-- Blinkers Front -->
+                            <rect id="svg-blinkerL-f" x="42" y="75" width="6" height="12" rx="2" class="car-light" />
+                            <rect id="svg-blinkerR-f" x="152" y="75" width="6" height="12" rx="2" class="car-light" />
 
-                        <!-- Blinkers Side Mirror -->
-                        <rect id="svg-blinkerL-m" x="35" y="145" width="8" height="18" rx="2" class="car-light" />
-                        <rect id="svg-blinkerR-m" x="157" y="145" width="8" height="18" rx="2" class="car-light" />
+                            <!-- Blinkers Side Mirror -->
+                            <rect id="svg-blinkerL-m" x="35" y="145" width="8" height="18" rx="2" class="car-light" />
+                            <rect id="svg-blinkerR-m" x="157" y="145" width="8" height="18" rx="2" class="car-light" />
 
-                        <!-- Blinkers Rear -->
-                        <rect id="svg-blinkerL-r" x="45" y="353" width="12" height="6" rx="2" class="car-light" />
-                        <rect id="svg-blinkerR-r" x="143" y="353" width="12" height="6" rx="2" class="car-light" />
+                            <!-- Blinkers Rear -->
+                            <rect id="svg-blinkerL-r" x="45" y="353" width="12" height="6" rx="2" class="car-light" />
+                            <rect id="svg-blinkerR-r" x="143" y="353" width="12" height="6" rx="2" class="car-light" />
 
-                        <!-- Parking/Tail -->
-                        <rect id="svg-parking-l" x="60" y="363" width="15" height="5" rx="2" class="car-light" />
-                        <rect id="svg-parking-r" x="125" y="363" width="15" height="5" rx="2" class="car-light" />
-                    </svg>
-                </div>
+                            <!-- Parking/Tail -->
+                            <rect id="svg-parking-l" x="60" y="363" width="15" height="5" rx="2" class="car-light" />
+                            <rect id="svg-parking-r" x="125" y="363" width="15" height="5" rx="2" class="car-light" />
+                        </svg>
+                    </div>
 
-                <div style="margin-top: 15px;">
                     <div class="grid-icons">
-                        <div id="btn-hazard" class="icon-box" title="비상등" style="padding: 12px 0;">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="36"
-                                height="36">
+                        <div id="btn-hazard" class="icon-box" title="비상등">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
                                 <polygon points="12 3 2 21 22 21" stroke-linejoin="round" />
                                 <polygon points="12 8 7 17 17 17" stroke-linejoin="round" />
                             </svg>
                         </div>
-                        <div id="btn-wipers" class="icon-box" title="와이퍼" style="padding: 12px 0;">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="36"
-                                height="36" stroke-linecap="round" stroke-linejoin="round">
+                        <div id="btn-wipers" class="icon-box" title="와이퍼">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M4 16 Q 12 6 20 16" />
                                 <path d="M12 16 L17 9" />
                                 <path d="M12 16 L7 9" stroke-dasharray="2 3" opacity="0.4" />
                             </svg>
                         </div>
-                        <div id="btn-beacon" class="icon-box" title="경광등" style="padding: 12px 0;">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="36"
-                                height="36" stroke-linecap="round">
+                        <div id="btn-beacon" class="icon-box" title="경광등">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
                                 <path d="M8 14V10C8 7.5 10 5.5 12 5.5C14 5.5 16 7.5 16 10V14" />
                                 <rect x="6" y="14" width="12" height="4" rx="1" />
                                 <path d="M12 2 L12 4" />
@@ -849,9 +799,8 @@
                                 <path d="M5 7 L7 8.5" />
                             </svg>
                         </div>
-                        <div id="btn-parkingBrake" class="icon-box" title="주차 브레이크" style="padding: 12px 0;">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="36"
-                                height="36">
+                        <div id="btn-parkingBrake" class="icon-box" title="주차 브레이크">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
                                 <circle cx="12" cy="12" r="5.5" />
                                 <path d="M4.5 17 A 8.5 8.5 0 0 1 4.5 7" stroke-linecap="round" />
                                 <path d="M19.5 17 A 8.5 8.5 0 0 0 19.5 7" stroke-linecap="round" />
@@ -1032,7 +981,7 @@
             const jobActiveContent = document.getElementById("job-active-content");
             const jobInactiveContent = document.getElementById("job-inactive-content");
             if (data.job && data.job.onJob) {
-                if (jobActiveContent) jobActiveContent.style.display = "flex";
+                if (jobActiveContent) jobActiveContent.style.display = "";
                 if (jobInactiveContent) jobInactiveContent.style.display = "none";
                 document.getElementById("job-route").textContent = `${data.job.source.city} → ${data.job.destination.city}`;
                 document.getElementById("job-cargo").textContent = data.job.cargo.name;
