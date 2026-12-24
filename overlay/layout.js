@@ -3,6 +3,12 @@
 
     const storageKey = 'ets-dashboard-layout-v1';
     const sizes = { wide: 12, landscape: 12, compact: 6, tabletPortrait: 8, portrait: 4 };
+    const FONT_LIMITS = {
+        title: { min: 10, max: 36, def: 14 },
+        label: { min: 10, max: 32, def: 13 },
+        value: { min: 10, max: 72, def: 15, largeDef: 28 },
+        navGps: { min: 10, max: 32, def: 14 }
+    };
     const desktopProfiles = {
         instruments: { cluster: [0, 0, 8, 7], fuel: [8, 0, 4, 4], controls: [8, 4, 4, 3], warnings: [0, 7, 12, 3] },
         navigation: { nav: [0, 0, 9, 10], speed: [9, 0, 3, 2], limit: [9, 2, 3, 2], 'nav-turn': [9, 4, 3, 2], 'nav-eta': [9, 6, 3, 2], 'nav-route': [9, 8, 3, 2] }
@@ -25,6 +31,29 @@
     let drag;
     let rendered;
     let rowStep, rowGap;
+    let openDesignId = null;
+    let activePreviewUpdater = null;
+
+    function defaultValueSize(widget) {
+        return widget?.large ? FONT_LIMITS.value.largeDef : FONT_LIMITS.value.def;
+    }
+
+    function defaultDesign(id, widget) {
+        const base = {
+            color: '',
+            large: false,
+            fontMode: 'auto',
+            titleSize: FONT_LIMITS.title.def,
+            labelSize: FONT_LIMITS.label.def,
+            valueSize: defaultValueSize(widget)
+        };
+        if (id === 'nav') {
+            base.navGpsVisible = true;
+            base.navGpsMode = 'auto';
+            base.navGpsSize = FONT_LIMITS.navGps.def;
+        }
+        return base;
+    }
 
     function element(tag, text, className) {
         const node = document.createElement(tag);
@@ -43,14 +72,17 @@
         }
         panel.classList.add('widget');
         const tools = element('div', '', 'widget-tools');
+        const designBtn = element('button', '디자인', 'widget-design-btn');
         const move = element('button', '이동', 'widget-move');
         const resize = element('button', '↘', 'widget-resize');
-        move.type = resize.type = 'button';
+        designBtn.type = move.type = resize.type = 'button';
+        designBtn.setAttribute('aria-label', title + ' 디자인 설정');
         move.setAttribute('aria-label', title + ' 이동');
         resize.setAttribute('aria-label', title + ' 크기 변경');
-        tools.append(move);
+        tools.append(designBtn, move);
         heading.prepend(tools);
         panel.append(resize);
+        designBtn.addEventListener('click', () => openWidgetDesign(id));
         move.addEventListener('pointerdown', e => startDrag(e, id, false));
         resize.addEventListener('pointerdown', e => startDrag(e, id, true));
         move.addEventListener('keydown', e => moveByKey(e, id, false));
@@ -67,15 +99,28 @@
     }
 
     function bounds(raw, widget, cols) {
-        const int = (value, lo, hi) => Math.max(lo, Math.min(hi, Number.isInteger(value) ? value : lo));
+        const int = (value, lo, hi, fallback = lo) => {
+            const n = Number.isFinite(value) ? Math.round(value) : fallback;
+            return Math.max(lo, Math.min(hi, n));
+        };
         const w = int(raw.w, Math.min(cols, widget.minW), cols);
-        return {
+        const item = {
             id: raw.id, x: int(raw.x, 0, cols - w), y: int(raw.y, 0, 600), w,
             h: int(raw.h, widget.minH, 24), visible: raw.visible !== false,
             color: /^#[\da-f]{6}$/i.test(raw.color) ? raw.color : '',
             large: raw.large === true, mph: raw.mph === true,
-            heading: raw.heading !== false, autoZoom: raw.autoZoom === true, trail: raw.trail !== false
+            heading: raw.heading !== false, autoZoom: raw.autoZoom === true, trail: raw.trail !== false,
+            fontMode: raw.fontMode === 'custom' ? 'custom' : 'auto',
+            titleSize: int(raw.titleSize, FONT_LIMITS.title.min, FONT_LIMITS.title.max, FONT_LIMITS.title.def),
+            labelSize: int(raw.labelSize, FONT_LIMITS.label.min, FONT_LIMITS.label.max, FONT_LIMITS.label.def),
+            valueSize: int(raw.valueSize, FONT_LIMITS.value.min, FONT_LIMITS.value.max, defaultValueSize(widget))
         };
+        if (raw.id === 'nav') {
+            item.navGpsVisible = raw.navGpsVisible !== false;
+            item.navGpsMode = raw.navGpsMode === 'custom' ? 'custom' : 'auto';
+            item.navGpsSize = int(raw.navGpsSize, FONT_LIMITS.navGps.min, FONT_LIMITS.navGps.max, FONT_LIMITS.navGps.def);
+        }
+        return item;
     }
 
     function overlaps(a, b) {
@@ -176,18 +221,20 @@
 
     function fitText(widget) {
         const { panel, content, heading, rows } = widget;
-        if (!panel.clientWidth) return;
+        if (panel.classList.contains('hidden') || !panel.clientWidth) return;
         const style = getComputedStyle(panel);
         const available = rows * rowStep - rowGap - heading.offsetHeight
             - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - parseFloat(style.rowGap);
         content.style.removeProperty('--fit-size');
-        const text = content.querySelector('.widget-reading') || content;
-        const textStyle = getComputedStyle(text);
-        let size = parseFloat(textStyle.fontSize);
-        const minimum = parseFloat(textStyle.getPropertyValue('--min-font'));
-        while (content.offsetHeight > available && size > minimum) {
-            size = Math.max(minimum, Math.floor(size * available / content.offsetHeight));
-            content.style.setProperty('--fit-size', size + 'px');
+        if (!panel.classList.contains('widget-custom-font')) {
+            const text = content.querySelector('.widget-reading') || content;
+            const textStyle = getComputedStyle(text);
+            let size = parseFloat(textStyle.fontSize);
+            const minimum = parseFloat(textStyle.getPropertyValue('--min-font'));
+            while (available > 0 && content.offsetHeight > available && size > minimum) {
+                size = Math.max(minimum, Math.floor(size * available / content.offsetHeight));
+                content.style.setProperty('--fit-size', size + 'px');
+            }
         }
         const extraRows = Math.max(0, Math.ceil((content.offsetHeight - available) / rowStep));
         if (widget.extraRows === extraRows) return;
@@ -214,8 +261,33 @@
             widget.extraRows = 0;
             widget.content?.style.removeProperty('--fit-size');
             panel.style.setProperty('--widget-accent', item.color || 'var(--accent-blue)');
+            const isCustom = item.fontMode === 'custom';
+            panel.classList.toggle('widget-custom-font', isCustom);
+            if (isCustom) {
+                const labelScale = item.labelSize / FONT_LIMITS.label.def;
+                const valueScale = item.valueSize / defaultValueSize(widget);
+                panel.style.setProperty('--widget-title-size', item.titleSize + 'px');
+                panel.style.setProperty('--widget-label-size', item.labelSize + 'px');
+                panel.style.setProperty('--widget-value-size', item.valueSize + 'px');
+                panel.style.setProperty('--widget-label-scale', labelScale.toFixed(3));
+                panel.style.setProperty('--widget-value-scale', valueScale.toFixed(3));
+            } else {
+                panel.style.removeProperty('--widget-title-size');
+                panel.style.removeProperty('--widget-label-size');
+                panel.style.removeProperty('--widget-value-size');
+                panel.style.removeProperty('--widget-label-scale');
+                panel.style.removeProperty('--widget-value-scale');
+            }
+            if (id === 'nav') {
+                panel.classList.toggle('nav-gps-hidden', item.navGpsVisible === false);
+                const gpsCustom = item.navGpsMode === 'custom';
+                panel.classList.toggle('nav-gps-custom', gpsCustom);
+                if (gpsCustom) panel.style.setProperty('--nav-gps-size', item.navGpsSize + 'px');
+                else panel.style.removeProperty('--nav-gps-size');
+            }
         }
         positionWidgets();
+        for (const widget of widgets.values()) if (widget.content) fitText(widget);
         document.dispatchEvent(new Event('dashboardlayout'));
     }
 
@@ -311,17 +383,212 @@
         return wrap;
     }
 
+    function syncDesignDock() {
+        for (const widget of widgets.values()) widget.panel.classList.remove('widget-design-active');
+        modal.classList.remove('dock-left', 'dock-right');
+        if (!modal.open || !openDesignId || !widgets.has(openDesignId)) return;
+        const panel = widgets.get(openDesignId).panel;
+        panel.classList.add('widget-design-active');
+        const rect = panel.getBoundingClientRect();
+        if (rect.width > 0) {
+            const centerX = rect.left + rect.width / 2;
+            modal.classList.add(centerX > window.innerWidth / 2 ? 'dock-left' : 'dock-right');
+        } else {
+            modal.classList.add('dock-right');
+        }
+    }
+
+    function openWidgetDesign(id) {
+        if (drag) { drag = null; paint(); }
+        openDesignId = id;
+        renderSettings();
+        if (!modal.open) modal.showModal();
+        syncDesignDock();
+        const designPanel = $('widget-settings').querySelector('.widget-design-panel');
+        designPanel?.scrollIntoView({ block: 'nearest' });
+    }
+
+    function radioOption(name, value, label, checked, handler) {
+        const wrap = element('label', label);
+        const input = element('input');
+        input.type = 'radio';
+        input.name = name;
+        input.value = value;
+        input.checked = checked;
+        input.addEventListener('change', () => { if (input.checked) handler(value); });
+        wrap.prepend(input);
+        return { wrap, input };
+    }
+
+    function rangeControl(label, value, limits, onInput) {
+        const row = element('div', '', 'widget-design-row');
+        const caption = element('span', label);
+        const input = element('input');
+        input.type = 'range';
+        input.min = String(limits.min);
+        input.max = String(limits.max);
+        input.step = '1';
+        input.value = String(value);
+        input.setAttribute('aria-label', label);
+        const out = element('output', value + 'px');
+        input.addEventListener('input', () => {
+            const next = Number(input.value);
+            out.textContent = next + 'px';
+            onInput(next);
+        });
+        row.append(caption, input, out);
+        return { row, input, out };
+    }
+
+    function buildDesignPanel(id, widget) {
+        const getLatest = () => items().find(entry => entry.id === id);
+        const initial = getLatest();
+        const panel = element('div', '', 'widget-design-panel');
+
+        const modes = element('div', '', 'widget-design-modes');
+        const modeName = 'font-mode-' + id;
+        const hint = element('span', '자동 모드는 위젯 크기에 비례(상한 적용)', 'widget-design-hint');
+
+        const autoRadio = radioOption(modeName, 'auto', '자동 비례', initial.fontMode !== 'custom', () => {
+            changeWidget(id, { fontMode: 'auto' });
+            updatePreview();
+        });
+        const customRadio = radioOption(modeName, 'custom', '사용자 지정', initial.fontMode === 'custom', () => {
+            changeWidget(id, { fontMode: 'custom' });
+            updatePreview();
+        });
+        modes.append(element('strong', '글자 크기'), autoRadio.wrap, customRadio.wrap, hint);
+
+        const applyFontSlider = (key, val) => {
+            if (!customRadio.input.checked) customRadio.input.checked = true;
+            changeWidget(id, { fontMode: 'custom', [key]: val });
+            updatePreview();
+        };
+
+        const titleCtrl = rangeControl('제목 글자 크기', initial.titleSize, FONT_LIMITS.title, val => applyFontSlider('titleSize', val));
+        const labelCtrl = rangeControl('항목명 글자 크기', initial.labelSize, FONT_LIMITS.label, val => applyFontSlider('labelSize', val));
+        const valueCtrl = rangeControl('수치 글자 크기', initial.valueSize, FONT_LIMITS.value, val => applyFontSlider('valueSize', val));
+
+        panel.append(modes, titleCtrl.row, labelCtrl.row, valueCtrl.row);
+
+        let gpsControls = null;
+        if (id === 'nav') {
+            const sub = element('div', '', 'widget-design-sub');
+            sub.append(element('strong', '하단 GPS 정보'));
+            const gpsModeName = 'nav-gps-mode-' + id;
+            const gpsModes = element('div', '', 'widget-design-modes');
+            const gpsAuto = radioOption(gpsModeName, 'auto', '자동', initial.navGpsMode !== 'custom', () => {
+                changeWidget('nav', { navGpsMode: 'auto' });
+                updatePreview();
+            });
+            const gpsCustom = radioOption(gpsModeName, 'custom', '사용자 지정', initial.navGpsMode === 'custom', () => {
+                changeWidget('nav', { navGpsMode: 'custom' });
+                updatePreview();
+            });
+            const gpsSlider = rangeControl('하단 GPS 글자 크기', initial.navGpsSize, FONT_LIMITS.navGps, val => {
+                if (!gpsCustom.input.checked) gpsCustom.input.checked = true;
+                changeWidget('nav', { navGpsMode: 'custom', navGpsSize: val });
+                updatePreview();
+            });
+            const syncGpsDisabled = visible => {
+                gpsAuto.input.disabled = !visible;
+                gpsCustom.input.disabled = !visible;
+                gpsSlider.input.disabled = !visible;
+            };
+            const gpsToggle = toggleControl('하단 GPS 정보 표시', initial.navGpsVisible !== false, visible => {
+                syncGpsDisabled(visible);
+                changeWidget('nav', { navGpsVisible: visible });
+                updatePreview();
+            });
+            syncGpsDisabled(initial.navGpsVisible !== false);
+            gpsModes.append(gpsAuto.wrap, gpsCustom.wrap);
+            sub.append(gpsToggle, gpsModes, gpsSlider.row);
+            panel.append(sub);
+            gpsControls = { gpsAuto, gpsCustom, gpsSlider };
+        }
+
+        const preview = element('div', '', 'widget-design-preview');
+        const pvTitle = element('div', widget.title, 'widget-design-preview-title');
+        const pvBody = element('div', '', 'widget-design-preview-row');
+        const pvLabel = element('span', '', 'widget-design-preview-label');
+        const pvValue = element('span', '', 'widget-design-preview-value');
+        const pvNote = element('div', '', 'widget-design-preview-note');
+        if (id === 'nav') {
+            pvLabel.textContent = '게임 GPS 거리';
+            pvValue.textContent = '128.4 km';
+            pvBody.append(pvLabel, pvValue);
+            preview.append(pvTitle, pvBody, pvNote);
+        } else if (id === 'warnings') {
+            pvLabel.textContent = '연료 부족';
+            pvValue.textContent = '정상';
+            pvBody.append(pvLabel, pvValue);
+            preview.append(pvTitle, pvBody, pvNote);
+        } else if (id === 'lights') {
+            pvLabel.textContent = '하향등 / 비상등';
+            pvValue.textContent = 'ON';
+            pvBody.append(pvLabel, pvValue);
+            preview.append(pvTitle, pvBody, pvNote);
+        } else if (widget.large) {
+            pvValue.textContent = '82 km/h';
+            pvValue.style.marginInline = 'auto';
+            pvBody.append(pvValue);
+            preview.append(pvTitle, pvBody, pvNote);
+        } else {
+            pvLabel.textContent = '항목 예시';
+            pvValue.textContent = '84.5 km/h';
+            pvBody.append(pvLabel, pvValue);
+            preview.append(pvTitle, pvBody, pvNote);
+        }
+
+        function updatePreview() {
+            const cur = getLatest();
+            if (!cur) return;
+            const custom = cur.fontMode === 'custom';
+            preview.style.setProperty('--widget-accent', cur.color || 'var(--accent-blue)');
+            pvTitle.style.fontSize = custom ? cur.titleSize + 'px' : '';
+            pvLabel.style.fontSize = custom ? cur.labelSize + 'px' : '';
+            pvValue.style.fontSize = custom ? Math.min(cur.valueSize, 40) + 'px' : '';
+            if (id === 'nav') {
+                const gpsText = cur.navGpsVisible === false
+                    ? '하단 GPS 숨김'
+                    : (cur.navGpsMode === 'custom' ? `하단 GPS ${cur.navGpsSize}px` : '하단 GPS 자동 크기');
+                pvNote.textContent = (custom ? `사용자 지정 (${cur.titleSize}/${cur.labelSize}/${cur.valueSize}px)` : '자동 비례 모드') + ' · ' + gpsText;
+                if (gpsControls && cur.navGpsVisible !== false && cur.navGpsMode === 'custom') {
+                    pvLabel.style.fontSize = cur.navGpsSize + 'px';
+                    pvValue.style.fontSize = cur.navGpsSize + 'px';
+                }
+            } else {
+                pvNote.textContent = custom
+                    ? `사용자 지정 (제목 ${cur.titleSize}px / 항목 ${cur.labelSize}px / 수치 ${cur.valueSize}px)`
+                    : '자동 비례 모드 (슬라이더 조절 시 사용자 지정 전환)';
+            }
+        }
+        updatePreview();
+        activePreviewUpdater = updatePreview;
+
+        const actions = element('div', '', 'widget-design-actions');
+        actions.append(action('기본값 복원', () => {
+            changeWidget(id, defaultDesign(id, widget));
+            renderSettings();
+        }));
+        panel.append(preview, actions);
+        return panel;
+    }
+
     function renderSettings() {
+        activePreviewUpdater = null;
         const profiles = $('layout-profile');
         profiles.replaceChildren(...state.profiles.map((entry, i) => new Option(entry.name, i)));
         profiles.value = state.active;
         const names = { wide: '대형 화면', landscape: '데스크톱 가로', compact: '태블릿·휴대폰 가로', tabletPortrait: '대형 세로', portrait: '소형 세로' };
         $('layout-viewport').textContent = names[viewport];
         const current = items();
+        if (openDesignId && !current.some(entry => entry.id === openDesignId)) openDesignId = null;
         const list = $('widget-settings');
         list.replaceChildren();
         for (const [id, widget] of widgets) {
             const item = current.find(entry => entry.id === id);
+            const wrap = element('div', '', 'widget-setting-wrap');
             const row = element('div', '', 'widget-setting');
             row.append(element('strong', widget.title));
             if (!item) {
@@ -331,22 +598,37 @@
                     commitLayout([...items(), bounds({ id, x: 0, y, w: widget.minW, h: widget.minH }, widget, cols)]);
                     renderSettings();
                 }));
+                wrap.append(row);
             } else {
                 const color = element('input');
                 color.type = 'color';
                 color.value = item.color || '#3b82f6';
                 color.setAttribute('aria-label', widget.title + ' 강조색');
-                color.addEventListener('input', () => changeWidget(id, { color: color.value }));
-                row.append(toggleControl('표시', item.visible, visible => changeWidget(id, { visible })), color,
-                    action('제거', () => { commitLayout(items().filter(entry => entry.id !== id)); renderSettings(); }));
+                color.addEventListener('input', () => {
+                    changeWidget(id, { color: color.value });
+                    if (openDesignId === id && activePreviewUpdater) activePreviewUpdater();
+                });
+                const designToggle = action('디자인', () => {
+                    openDesignId = openDesignId === id ? null : id;
+                    renderSettings();
+                });
+                designToggle.setAttribute('aria-expanded', String(openDesignId === id));
+                row.append(toggleControl('표시', item.visible, visible => changeWidget(id, { visible })), color, designToggle,
+                    action('제거', () => {
+                        if (openDesignId === id) openDesignId = null;
+                        commitLayout(items().filter(entry => entry.id !== id));
+                        renderSettings();
+                    }));
                 if (widget.large) row.append(toggleControl('큰 글씨', item.large, large => changeWidget(id, { large })));
                 if (id === 'speed' || id === 'limit') row.append(toggleControl('mph', item.mph, mph => changeWidget(id, { mph })));
                 if (id === 'nav') row.append(
                     toggleControl('주행 방향 고정', item.heading, heading => changeWidget(id, { heading })),
                     toggleControl('속도 연동 확대', item.autoZoom, autoZoom => changeWidget(id, { autoZoom })),
                     toggleControl('지나온 경로', item.trail, trail => changeWidget(id, { trail })));
+                wrap.append(row);
+                if (openDesignId === id) wrap.append(buildDesignPanel(id, widget));
             }
-            list.append(row);
+            list.append(wrap);
         }
         const warnings = $('smart-warning-settings');
         warnings.replaceChildren(...Object.entries(window.DashboardMetrics.warningLabels).map(([id, text]) => {
@@ -356,6 +638,7 @@
                 save();
             });
         }));
+        syncDesignDock();
     }
 
     function setEditing(value) {
@@ -422,8 +705,9 @@
         state = load();
         refreshViewport();
         window.addEventListener('resize', refreshViewport);
-        $('layout-open').addEventListener('click', () => { renderSettings(); modal.showModal(); });
+        $('layout-open').addEventListener('click', () => { renderSettings(); modal.showModal(); syncDesignDock(); });
         $('layout-close').addEventListener('click', () => modal.close());
+        modal.addEventListener('close', () => { openDesignId = null; syncDesignDock(); });
         $('layout-profile').addEventListener('change', event => selectProfile(Number(event.target.value)));
         $('layout-edit').addEventListener('click', () => { setEditing(!editing); modal.close(); });
         $('layout-drive').addEventListener('click', () => setEditing(false));
@@ -442,6 +726,13 @@
         $('layout-reset').addEventListener('click', () => {
             if (confirm('현재 화면 크기의 기본 배치를 복원할까요?')) {
                 commitLayout(defaultLayout(profile().kind, sizes[viewport]));
+                renderSettings();
+            }
+        });
+        $('layout-reset-design').addEventListener('click', () => {
+            if (confirm('현재 화면 크기의 모든 위젯 디자인을 기본값으로 복원할까요? (배치와 크기는 유지됩니다)')) {
+                const reset = items().map(item => ({ ...item, ...defaultDesign(item.id, widgets.get(item.id)) }));
+                commitLayout(fit(reset));
                 renderSettings();
             }
         });
