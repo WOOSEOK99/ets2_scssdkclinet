@@ -23,19 +23,20 @@
 
 ### C# 서버 (`TelemetryWebSocketServer.cs`)
 - WebSocket 기반 실시간 텔레메트리 데이터 스트리밍 서버 직접 구현
-- HTTP 정적 파일 서버 기능 추가: `overlay/` 폴더의 모든 파일(HTML, JS, PNG 타일 등)을 직접 서빙
-- 대시보드 자동 실행: 서버 시작 시 기본 브라우저로 `http://localhost:25555` 자동 오픈
+- `overlay/`의 대시보드 리소스와 지도 타일을 HTTP로 제공
+- **연결 시작**을 누르면 `http://127.0.0.1:25555/`에서 웹 대시보드를 엽니다.
 
 ### 대시보드 UI (`overlay/dashboard.html`)
 - 기존 단순 텍스트 출력 → **완전한 프리미엄 실시간 대시보드**로 전면 재설계
 - **주행 클러스터**: 속도계/RPM 원형 게이지 (SVG 애니메이션), 크루즈 컨트롤 상태, 기어 표시
-- **내비게이션 맵**: OpenLayers 기반 ETS2 실제 지도 타일 내장, 트럭 아이콘 실시간 위치·방향 추적
+- **내비게이션 맵**은 OpenLayers에서 ETS2·ATS 타일을 게임별로 표시하며 트럭 위치와 방향을 추적합니다.
 - **차량 파손도**: 엔진·미션·섀시·캐빈·타이어·트레일러 개별 파손 게이지 및 제동 조작 바 표시
 - **현재 운송 작업**: 경로, 화물, 무게, 예상 수익, 납품 기한 표시
 - **연료 정보**: 디젤 잔량(L/주행가능km), 요소수, 총 주행거리를 RPM 게이지 하단에 배치
 - **자동차 조명 그래픽**: SVG 트럭 도형으로 전조등·깜빡이·주차등 실시간 시각화
 - **시스템 경고 패널**: 속도위반 벌금, 연료 부족, 요소수 부족, 에어 부족 실시간 토스트 알림
-- **UI 설정 패널**: 각 패널 표시/숨김 개별 설정 (LocalStorage 영구 저장)
+- **위젯 설정**에서 표시, 위치, 크기, 강조색과 프로필을 관리합니다. 브라우저에 자동 저장되며 JSON으로 옮길 수 있습니다.
+- **운송 일지**는 운송, 벌금, 확인 가능한 비용과 주유량을 SQLite에 기록합니다. 게임별 통계와 CSV를 제공합니다.
 - 다크 모드 프리미엄 디자인 (CSS 커스텀 속성, 그라디언트, 트랜지션 애니메이션)
 
 ---
@@ -45,14 +46,14 @@
 ```
 ets2_scssdkclinet/
 ├── scs-telemetry/          # C++ 게임 플러그인 소스
-│   └── vs2012/Release/
-│       └── scs-telemetry.dll   ← 게임에 설치할 DLL
+│   └── vs2012/             # Release x64 빌드 프로젝트
 ├── scs-client/             # C# SDK 클라이언트 + 서버
 │   └── C#/SCSSdkClient.Demo/
 ├── overlay/                # 대시보드 웹 UI
 │   ├── dashboard.html          ← 메인 대시보드
-│   └── map/                    ← ETS2 지도 타일 및 OpenLayers
-│       ├── maps/ets2/tiles/    ← 지도 이미지 타일 (zoom 0~7)
+│   └── map/                    ← ETS2·ATS 지도 타일 및 OpenLayers
+│       ├── maps/ets2/tiles/    ← ETS2 지도 타일 (zoom 0~8)
+│       ├── maps/ats/tiles/     ← ATS 지도 타일 (zoom 0~7)
 │       ├── maps/ets2/js/       ← OpenLayers (ol.js)
 │       └── img/                ← 트럭 마커 이미지
 ├── images/                 # README 이미지
@@ -70,18 +71,18 @@ ets2_scssdkclinet/
 
 ### 1단계: 게임 플러그인 설치
 
-`scs-telemetry.dll`을 ETS2/ATS의 `plugins` 폴더에 복사합니다.
+게임을 종료하고 `release/ETS2_Telemetry_Server.exe`의 **서버 설정**을 엽니다. Steam에서 찾은 경로를 사용하거나 게임 폴더를 직접 선택하고 **설치**를 누릅니다. 업데이트할 때 기존 DLL을 같은 폴더에 백업합니다. **이전 DLL 복구**로 교체 이전 상태를 복원할 수 있습니다.
 
-> ⚠️ `plugins` 폴더가 없으면 직접 생성하세요.
+수동으로 설치하려면 `release/plugins/scs-telemetry.dll`을 아래 경로에 복사합니다. `plugins` 폴더가 없으면 생성합니다.
 
 **ETS2 (유로 트럭 시뮬레이터 2)**
 ```
-C:\Users\[사용자명]\Documents\Euro Truck Simulator 2\plugins\scs-telemetry.dll
+<Steam 라이브러리>\steamapps\common\Euro Truck Simulator 2\bin\win_x64\plugins\scs-telemetry.dll
 ```
 
 **ATS (아메리칸 트럭 시뮬레이터)**
 ```
-C:\Users\[사용자명]\Documents\American Truck Simulator\plugins\scs-telemetry.dll
+<Steam 라이브러리>\steamapps\common\American Truck Simulator\bin\win_x64\plugins\scs-telemetry.dll
 ```
 
 > 처음 게임 실행 시 "SDK 플러그인이 활성화되었습니다" 메시지가 뜨면 OK를 누르세요. 이후에도 매 실행마다 표시됩니다.
@@ -96,9 +97,9 @@ C:\Users\[사용자명]\Documents\American Truck Simulator\plugins\scs-telemetry
 
 `release/` 폴더에서 `ETS2_Telemetry_Server.exe`를 실행합니다.
 
-- 서버가 시작되면 **기본 브라우저가 자동으로 열리며** `http://localhost:25555` 주소로 대시보드가 표시됩니다.
+- **연결 시작**을 누르면 `http://127.0.0.1:25555/`의 대시보드가 열립니다. 게임 실행 여부, SDK 수신 여부와 브라우저 WebSocket 연결을 별도로 확인할 수 있습니다.
 - 서버를 먼저 실행한 뒤 게임을 시작하는 것을 권장합니다.
-- 트레이 아이콘 또는 창을 닫으면 서버가 종료됩니다.
+- 서버 창을 닫으면 연결이 종료됩니다.
 
 ---
 
@@ -113,21 +114,25 @@ ETS2/ATS를 실행하면 실시간으로 다음 정보가 대시보드에 표시
 | 패널 | 표시 정보 |
 |---|---|
 | 🚗 **주행 클러스터** | 속도, RPM, 기어, 크루즈 컨트롤, 디젤/요소수/주행거리 |
-| 🗺️ **내비게이션** | 실제 ETS2 지도 + 트럭 위치/방향, 제한속도, 남은 거리/시간 |
+| 🗺️ **내비게이션** | 게임별 지도, 트럭 위치·방향, 제한속도, 남은 거리·시간 |
 | 📦 **현재 운송 작업** | 경로, 화물, 무게, 예상 수익, 납품 기한 |
 | 🔧 **차량 파손도** | 엔진/미션/섀시/캐빈/타이어/트레일러 파손도, 스티어링/엑셀/브레이크/클러치 바 |
 | 💡 **자동차 조명** | 전조등(상·하향등), 방향지시등, 주차등 SVG 시각화 |
 | ⚠️ **시스템 경고** | 연료 부족, 요소수 부족, 에어 부족, 속도위반 벌금 알림 |
 
-**UI 설정**: 우측 상단 ⚙️ 버튼으로 각 패널 표시/숨김을 개별 설정할 수 있습니다.
+**레이아웃 편집**은 웹 대시보드의 **설정 → 레이아웃 편집**에서 시작합니다. 위젯의 **이동**과 우측 아래 핸들을 드래그하거나, 해당 버튼에 포커스를 둔 채 방향키를 누릅니다. **편집 종료**를 누르면 주행 중 배치가 잠깁니다. 기본 대시보드·계기판·내비게이션 프로필과 화면 크기별 배치를 제공하며, 브라우저마다 저장합니다.
+
+**기기 접속**은 서버 프로그램의 **서버 설정**에서 LAN을 켠 뒤 **연결 시작**을 누릅니다. 프로그램 로그의 접속 주소를 같은 네트워크에 있는 기기에서 열거나 웹 설정의 **기기 접속 QR**을 스캔합니다. Windows가 LAN 주소 등록을 거부한 경우에는 관리자 권한으로 해당 주소만 URL 예약할 수 있습니다. 자세한 절차는 [개발 및 검증 문서](guides/dashboard-development.md)를 참고하세요.
+
+**운송 일지**는 웹 설정 또는 운송 일지 위젯에서 엽니다. 오늘·이번 주·이번 달·전체 통계, 개별 운송 상세와 운송·이벤트 CSV를 제공합니다. DB는 `%LOCALAPPDATA%\ETSTelemetryDashboard\trips.db`에 저장합니다. 주유 비용처럼 SDK에서 수집할 수 없는 비용은 빈 값으로 표시합니다.
 
 ---
 
 ## 🛠️ 빌드 방법 (개발자용)
 
 ### 사전 요구사항
-- [.NET Framework / .NET SDK](https://dotnet.microsoft.com/download)
-- Visual Studio 2012 이상 (C++ 플러그인 빌드용)
+- Windows 10/11 및 .NET Framework 4.8 개발자 팩
+- Visual Studio 또는 Build Tools 2022 이상, **C++를 사용한 데스크톱 개발**의 x64 도구 및 Windows SDK
 
 ### 릴리즈 빌드
 
@@ -135,7 +140,9 @@ ETS2/ATS를 실행하면 실시간으로 다음 정보가 대시보드에 표시
 .\build_release.bat
 ```
 
-빌드 완료 후 `release/` 폴더에 배포용 파일이 생성됩니다.
+스크립트가 Visual Studio를 찾아 C++ Release x64와 C# 서버를 새로 빌드하고, DLL 아키텍처와 필수 파일을 확인한 뒤 `release/`에 게시합니다. 이전 배포본은 해당 빌드의 `build/release-…/previous/`에 남습니다. 자동 실행에는 `build_release.bat --no-pause`를 사용합니다.
+
+자동화 검증은 `powershell -NoProfile -File tests/dashboard-smoke.ps1`로 실행합니다. 브라우저 검증에는 Node.js 22 이상과 Chrome 또는 Edge가 필요합니다. 구현 범위, SDK 데이터 단위, 검증 기록과 실기기 확인 항목은 [개발 및 검증 문서](guides/dashboard-development.md)에 기록합니다.
 
 ```
 release/
@@ -151,6 +158,20 @@ release/
 
 ---
 
+## 개발 및 검증 현황
+
+요청한 10단계의 소스 구현, 자동화 검증 및 문서 반영을 마쳤습니다. **실제 게임과 모바일 실기기 연동은 확인이 남아 있습니다.** 최신 구현 및 테스트 커밋은 `ef671f475064f581fcb584d4d312be70d4892e25`입니다. 현재 HEAD는 `git rev-parse HEAD`로 확인할 수 있습니다.
+
+| 구분 | 검증 결과 |
+| --- | --- |
+| 빌드 | Visual Studio 2026의 MSBuild로 Release x64 플러그인, .NET Framework 4.8 서버와 Debug 서버 빌드 성공. DLL 버전 `12.0.0.0`, PE32+ x64 확인 |
+| 배포본 | `release/ETS2_Telemetry_Server.exe`, `release/plugins/scs-telemetry.dll` 생성. 오버레이 파일 109,823개의 경로 일치 확인 |
+| 서버·일지 | 임시 게임 폴더에서 DLL 설치·교체·복구, 로컬 HTTP 및 WebSocket 2개 동시 연결, SQLite 재시작·중복 방지·상태 변경·비용·CSV 테스트 통과 |
+| 브라우저 | Chromium 모의 데이터로 기존 계기판, 파손·입력·조명, 스마트 경고, ETS2·ATS 지도, 프로필·JSON·크기 변경, 세로 화면 터치 편집, 일지 및 QR 렌더링 확인 |
+| 현장 확인 | 실제 Steam 자동 검색, 게임 실행 중 교체 차단, 실제 SDK 값·지도 좌표·이벤트와 모바일 LAN 연결은 미검증. 이 PC에서는 일반 사용자 권한으로 LAN IP 등록이 거부됨 |
+
+기능별 변경 파일, 검사 범위, 알려진 제약과 실제 게임에서 확인할 절차는 [개발 및 검증 문서](guides/dashboard-development.md)에 정리했습니다.
+
 ## ❓ 자주 묻는 질문
 
 **Q. 대시보드가 아무 데이터도 안 나와요.**
@@ -160,7 +181,7 @@ release/
 > `overlay/map/` 폴더가 올바르게 복사되었는지 확인하세요. 서버 콘솔 창에서 404 오류가 보이면 타일 파일 경로를 점검하세요.
 
 **Q. 게임 맵과 지도 위치가 다르게 표시돼요.**
-> 내장된 지도 타일은 2018년경 기준의 정적 이미지입니다. 대규모 맵 리뉴얼 DLC 또는 Promods 사용 시 좌표가 일치하지 않을 수 있습니다.
+> 내장 ETS2 타일은 1.48이며 ATS 타일의 게임 버전은 기록이 없습니다. 이후 지도 변경이나 지도 모드의 위치는 타일과 어긋날 수 있습니다.
 
 ---
 
@@ -192,18 +213,19 @@ This project is built upon the following open-source projects.
 ### C# Server (`TelemetryWebSocketServer.cs`)
 - Implemented a real-time telemetry data streaming server based on WebSocket
 - Added HTTP static file serving: all files under `overlay/` (HTML, JS, PNG tiles, etc.) are served directly
-- Auto-launch: opens `http://localhost:25555` in the default browser on server start
+- **Connect (연결 시작)** opens the dashboard at `http://127.0.0.1:25555/`.
 
 ### Dashboard UI (`overlay/dashboard.html`)
 - Completely redesigned from a basic text output into a **premium real-time dashboard**
 - **Driving Cluster**: Circular SVG gauges for speed/RPM with animation, cruise control status, gear display
-- **Navigation Map**: ETS2 real map tiles via OpenLayers, real-time truck position & heading tracking
+- **Navigation Map** uses local ETS2 and ATS tiles via OpenLayers with heading tracking, automatic zoom and a trail.
 - **Vehicle Damage**: Individual damage gauges for engine, transmission, chassis, cabin, tires, trailer + input bars
 - **Current Job**: Route, cargo, weight, estimated income, delivery deadline
 - **Fuel Info**: Diesel level (L / range km), AdBlue, total odometer — placed below the RPM gauge
 - **Car Lighting SVG**: Visual truck diagram showing headlights, blinkers, and parking lights in real-time
 - **System Warnings**: Real-time toast notifications for speeding fines, low fuel, low AdBlue, low air pressure
-- **UI Settings Panel**: Toggle visibility of each panel individually (persisted in LocalStorage)
+- **Widget settings** support drag, resize, display options, color, screen-specific profiles and JSON import/export.
+- **Trip journal** provides SQLite storage, statistics and CSV export for trips and events.
 - Premium dark mode design with CSS custom properties, gradients, and transition animations
 
 ---
@@ -219,8 +241,9 @@ ets2_scssdkclinet/
 │   └── C#/SCSSdkClient.Demo/
 ├── overlay/                # Dashboard web UI
 │   ├── dashboard.html          ← Main dashboard
-│   └── map/                    ← ETS2 map tiles & OpenLayers
-│       ├── maps/ets2/tiles/    ← Map image tiles (zoom 0~7)
+│   └── map/                    ← ETS2 and ATS map tiles & OpenLayers
+│       ├── maps/ets2/tiles/    ← ETS2 map tiles (zoom 0~8)
+│       ├── maps/ats/tiles/     ← ATS map tiles (zoom 0~7)
 │       ├── maps/ets2/js/       ← OpenLayers (ol.js)
 │       └── img/                ← Truck marker image
 ├── images/                 # README images
@@ -238,18 +261,16 @@ ets2_scssdkclinet/
 
 ### Step 1: Install the Game Plugin
 
-Copy `scs-telemetry.dll` into your ETS2/ATS `plugins` folder.
-
-> ⚠️ If the `plugins` folder doesn't exist, create it manually.
+Close the game and use **Server Settings (서버 설정)** to find your Steam installation and install the plugin. The application backs up a DLL before replacing it and provides a restore action. To install manually, copy `release/plugins/scs-telemetry.dll` to the corresponding folder below and create `plugins` if needed.
 
 **ETS2 (Euro Truck Simulator 2)**
 ```
-C:\Users\[YourName]\Documents\Euro Truck Simulator 2\plugins\scs-telemetry.dll
+<Steam library>\steamapps\common\Euro Truck Simulator 2\bin\win_x64\plugins\scs-telemetry.dll
 ```
 
 **ATS (American Truck Simulator)**
 ```
-C:\Users\[YourName]\Documents\American Truck Simulator\plugins\scs-telemetry.dll
+<Steam library>\steamapps\common\American Truck Simulator\bin\win_x64\plugins\scs-telemetry.dll
 ```
 
 > You will see an "SDK plugin has been activated" prompt every time you launch the game. Simply press OK to proceed.
@@ -264,9 +285,9 @@ C:\Users\[YourName]\Documents\American Truck Simulator\plugins\scs-telemetry.dll
 
 Run `ETS2_Telemetry_Server.exe` from the `release/` folder.
 
-- When the server starts, **your default browser will automatically open** the dashboard at `http://localhost:25555`.
+- Click **Connect (연결 시작)** to open `http://127.0.0.1:25555/`. The game process, SDK and browser connection have separate indicators.
 - It is recommended to start the server **before** launching the game.
-- Closing the window or tray icon will stop the server.
+- Closing the server window stops the connections.
 
 ---
 
@@ -281,21 +302,21 @@ Once ETS2/ATS is running, the dashboard displays real-time telemetry.
 | Panel | Information |
 |---|---|
 | 🚗 **Driving Cluster** | Speed, RPM, Gear, Cruise Control, Diesel/AdBlue/Odometer |
-| 🗺️ **Navigation** | Real ETS2 map + truck position/heading, speed limit, distance/ETA |
+| 🗺️ **Navigation** | Game-specific map tiles, truck position and heading, speed limit, distance and ETA |
 | 📦 **Current Job** | Route, cargo, weight, estimated income, delivery deadline |
 | 🔧 **Vehicle Damage** | Engine/transmission/chassis/cabin/tires/trailer damage, steering/throttle/brake/clutch bars |
 | 💡 **Car Lighting** | Headlights (low/high beam), blinkers, parking lights SVG visualization |
 | ⚠️ **System Warnings** | Low fuel, low AdBlue, low air pressure, speeding fine alerts |
 
-**UI Settings**: Click the ⚙️ button in the top-right corner to individually toggle each panel's visibility.
+**Dashboard settings (설정)** provides widget editing, screen-specific profiles, JSON import/export, mobile connection QR codes and the SQLite trip journal. Enable LAN access in the server settings before starting the connection. Some Windows configurations require an explicit URL reservation for the private LAN address. The [development guide](guides/dashboard-development.md) lists the verification scope and setup steps.
 
 ---
 
 ## 🛠️ Building from Source (For Developers)
 
 ### Prerequisites
-- [.NET Framework / .NET SDK](https://dotnet.microsoft.com/download)
-- Visual Studio 2012 or later (for C++ plugin build)
+- Windows 10/11 with the .NET Framework 4.8 Developer Pack
+- Visual Studio or Build Tools 2022 or later with Desktop development with C++, x64 tools and a Windows SDK
 
 ### Release Build
 
@@ -328,4 +349,4 @@ release/
 > Verify that the `overlay/map/` folder was copied correctly. Check the server console for 404 errors and inspect the tile file paths.
 
 **Q. The map position doesn't match my in-game location.**
-> The embedded map tiles are static images from around 2018. Major map rework DLCs or Promods may cause coordinate mismatches.
+> The included ETS2 tiles are version 1.48. The game version of the ATS tiles is undocumented. New map areas and map mods may disagree with the bundled tiles.
