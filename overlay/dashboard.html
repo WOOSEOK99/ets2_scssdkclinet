@@ -905,60 +905,112 @@
     <div class="toast-container" id="toast-container"></div>
 
     <!-- UI 설정 모달 -->
-    <dialog id="settings-modal" class="dashboard-dialog" aria-labelledby="settings-title">
-        <h2 id="settings-title">대시보드 설정</h2>
-        <div class="settings-actions">
-            <label for="layout-profile">프로필</label><select id="layout-profile"></select>
-            <span id="layout-viewport"></span>
+    <dialog id="settings-modal" class="dashboard-dialog settings-dialog" aria-labelledby="settings-title">
+        <div class="settings-header">
+            <div class="settings-header-top">
+                <h2 id="settings-title">대시보드 설정</h2>
+                <div class="settings-header-actions">
+                    <button id="dashboard-fullscreen" type="button" class="btn-settings">전체 화면</button>
+                    <button id="layout-close" type="button" class="btn-settings btn-settings-close">닫기</button>
+                </div>
+            </div>
+            <p id="layout-message" role="status"></p>
+            <div class="settings-tabs" role="tablist" aria-label="설정 분류">
+                <button id="settings-tab-profile" type="button" class="settings-tab" role="tab" data-tab="profile" aria-controls="settings-panel-profile" aria-selected="true">프로필·배치</button>
+                <button id="settings-tab-widgets" type="button" class="settings-tab" role="tab" data-tab="widgets" aria-controls="settings-panel-widgets" aria-selected="false" tabindex="-1">위젯</button>
+                <button id="settings-tab-warnings" type="button" class="settings-tab" role="tab" data-tab="warnings" aria-controls="settings-panel-warnings" aria-selected="false" tabindex="-1">스마트 경고</button>
+                <button id="settings-tab-maps" type="button" class="settings-tab" role="tab" data-tab="maps" aria-controls="map-manage-details" aria-selected="false" tabindex="-1">지도 관리</button>
+                <button id="settings-tab-other" type="button" class="settings-tab" role="tab" data-tab="other" aria-controls="settings-panel-other" aria-selected="false" tabindex="-1">기타</button>
+            </div>
         </div>
-        <div class="settings-actions">
-            <button id="layout-new" type="button" class="btn-settings">새 프로필</button>
-            <button id="layout-rename" type="button" class="btn-settings">이름 변경</button>
-            <button id="layout-copy" type="button" class="btn-settings">복제</button>
-            <button id="layout-delete" type="button" class="btn-settings">삭제</button>
-        </div>
-        <div class="settings-actions">
-            <button id="layout-edit" type="button" class="btn-settings">레이아웃 편집</button>
-            <button id="layout-reset" type="button" class="btn-settings">기본 배치 복원</button>
-            <button id="layout-reset-design" type="button" class="btn-settings">디자인 기본값 복원</button>
-            <button id="layout-export" type="button" class="btn-settings">JSON 내보내기</button>
-            <label for="layout-import">JSON 가져오기</label><input type="file" id="layout-import" accept=".json,application/json">
-        </div>
-        <p id="layout-message" role="status"></p>
-        <details open><summary>위젯</summary><div id="widget-settings"></div></details>
-        <details><summary>스마트 경고</summary><div id="smart-warning-settings"></div></details>
-        <details id="map-manage-details"><summary>지도 관리</summary>
-            <div id="map-manage-status" class="map-manage-status">지도 상태를 확인하는 중…</div>
-            <div class="map-manage-progress-wrap">
-                <progress id="map-manage-progress" max="100" value="0"></progress>
-                <span id="map-manage-job-text">대기 중</span>
-                <button id="map-manage-cancel" type="button" class="btn-settings" disabled>생성 취소</button>
-            </div>
-            <p class="journal-note">생성·복구 제어는 로컬 PC(127.0.0.1/localhost) 접속에서만 허용됩니다. 생성된 지도는 배포 폴더와 분리된 사용자 캐시 폴더에 저장됩니다.</p>
-        </details>
-        <details id="nav-diag-details"><summary>내비게이션 진단 로그 · 오프라인 재현</summary>
-            <div class="nav-diag-controls">
-                <label class="nav-inline-check"><input type="checkbox" id="nav-diag-enabled" checked> 자동 진단 로깅 사용 (기본 켜짐)</label>
-                <span id="nav-diag-status" class="journal-note">로그 상태를 확인하는 중…</span>
-            </div>
-            <div class="settings-actions">
-                <button id="nav-diag-open-folder" type="button" class="btn-settings">로그 폴더 열기</button>
-                <button id="nav-diag-export-zip" type="button" class="btn-settings">진단 로그 ZIP 내보내기</button>
-            </div>
-            <div class="nav-diag-replay-picker">
-                <select id="nav-diag-sessions" class="btn-settings" aria-label="저장된 세션 로그"></select>
-                <button id="nav-diag-load-session" type="button" class="btn-settings" disabled>재현 불러오기</button>
-                <label class="btn-settings" for="nav-diag-file">파일 열기</label>
-                <input type="file" id="nav-diag-file" accept=".jsonl,.log,application/x-ndjson,text/plain" hidden>
-            </div>
-            <div id="nav-diag-events" class="nav-diag-events"></div>
-            <p class="journal-note">음성 안내는 ETS2/ATS 자체 음성 안내 및 음성 MOD 사용을 우선하며 별도 TTS는 포함하지 않습니다.</p>
-        </details>
-        <div class="settings-actions">
-            <button id="dashboard-fullscreen" type="button" class="btn-settings">전체 화면</button>
-            <a href="/connect.html" class="btn-settings" target="_blank" rel="noopener">기기 접속 QR</a>
-            <button id="dashboard-journal" type="button" class="btn-settings">운송 일지</button>
-            <button id="layout-close" type="button" class="btn-settings">닫기</button>
+        <div class="settings-body">
+            <section id="settings-panel-profile" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-profile" data-tab-panel="profile">
+                <div class="settings-card">
+                    <h3>프로필 관리</h3>
+                    <div class="settings-actions">
+                        <label for="layout-profile">프로필</label>
+                        <select id="layout-profile"></select>
+                        <span id="layout-viewport" class="settings-badge"></span>
+                    </div>
+                    <div class="settings-actions">
+                        <button id="layout-new" type="button" class="btn-settings">새 프로필</button>
+                        <button id="layout-rename" type="button" class="btn-settings">이름 변경</button>
+                        <button id="layout-copy" type="button" class="btn-settings">복제</button>
+                        <button id="layout-delete" type="button" class="btn-settings">삭제</button>
+                    </div>
+                </div>
+                <div class="settings-card">
+                    <h3>배치 및 디자인</h3>
+                    <div class="settings-actions">
+                        <button id="layout-edit" type="button" class="btn-settings">레이아웃 편집</button>
+                        <button id="layout-reset" type="button" class="btn-settings">기본 배치 복원</button>
+                        <button id="layout-reset-design" type="button" class="btn-settings">디자인 기본값 복원</button>
+                    </div>
+                </div>
+                <div class="settings-card">
+                    <h3>프로필 백업 · 가져오기</h3>
+                    <div class="settings-actions">
+                        <button id="layout-export" type="button" class="btn-settings">JSON 내보내기</button>
+                        <label for="layout-import" class="btn-settings settings-file-label">JSON 가져오기</label>
+                        <input type="file" id="layout-import" accept=".json,application/json" class="sr-only">
+                    </div>
+                </div>
+            </section>
+            <section id="settings-panel-widgets" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-widgets" data-tab-panel="widgets" hidden>
+                <div class="widget-filter-bar" role="group" aria-label="위젯 사용 상태 필터">
+                    <button type="button" class="widget-filter-btn" data-widget-filter="all" aria-pressed="true">전체 <span class="widget-filter-count" data-filter-count="all">0</span></button>
+                    <button type="button" class="widget-filter-btn" data-widget-filter="used" aria-pressed="false">사용 중 <span class="widget-filter-count" data-filter-count="used">0</span></button>
+                    <button type="button" class="widget-filter-btn" data-widget-filter="unused" aria-pressed="false">미사용 <span class="widget-filter-count" data-filter-count="unused">0</span></button>
+                </div>
+                <div id="widget-settings"></div>
+            </section>
+            <section id="settings-panel-warnings" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-warnings" data-tab-panel="warnings" hidden>
+                <div class="settings-card">
+                    <h3>스마트 경고 알림</h3>
+                    <p class="settings-desc">주행 중 조건이 감지되면 토스트 알림과 스마트 경고 위젯으로 알려줍니다.</p>
+                    <div id="smart-warning-settings"></div>
+                </div>
+            </section>
+            <section id="map-manage-details" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-maps" data-tab-panel="maps" hidden>
+                <div class="settings-card">
+                    <h3>지도 상태 및 생성</h3>
+                    <div id="map-manage-status" class="map-manage-status">지도 상태를 확인하는 중…</div>
+                    <div class="map-manage-progress-wrap">
+                        <progress id="map-manage-progress" max="100" value="0"></progress>
+                        <span id="map-manage-job-text">대기 중</span>
+                        <button id="map-manage-cancel" type="button" class="btn-settings" disabled>생성 취소</button>
+                    </div>
+                    <p class="journal-note">생성·복구 제어는 로컬 PC(127.0.0.1/localhost) 접속에서만 허용됩니다. 생성된 지도는 배포 폴더와 분리된 사용자 캐시 폴더에 저장됩니다.</p>
+                </div>
+            </section>
+            <section id="settings-panel-other" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-other" data-tab-panel="other" hidden>
+                <div class="settings-card">
+                    <h3>도구 및 바로가기</h3>
+                    <div class="settings-actions">
+                        <a href="/connect.html" class="btn-settings" target="_blank" rel="noopener">기기 접속 QR</a>
+                        <button id="dashboard-journal" type="button" class="btn-settings">운송 일지</button>
+                    </div>
+                </div>
+                <div id="nav-diag-details" class="settings-card">
+                    <h3>내비게이션 진단 로그 · 오프라인 재현</h3>
+                    <div class="nav-diag-controls">
+                        <label class="nav-inline-check"><input type="checkbox" id="nav-diag-enabled" checked> 자동 진단 로깅 사용 (기본 켜짐)</label>
+                        <span id="nav-diag-status" class="journal-note">로그 상태를 확인하는 중…</span>
+                    </div>
+                    <div class="settings-actions">
+                        <button id="nav-diag-open-folder" type="button" class="btn-settings">로그 폴더 열기</button>
+                        <button id="nav-diag-export-zip" type="button" class="btn-settings">진단 로그 ZIP 내보내기</button>
+                    </div>
+                    <div class="nav-diag-replay-picker">
+                        <select id="nav-diag-sessions" class="btn-settings" aria-label="저장된 세션 로그"></select>
+                        <button id="nav-diag-load-session" type="button" class="btn-settings" disabled>재현 불러오기</button>
+                        <label class="btn-settings settings-file-label" for="nav-diag-file">파일 열기</label>
+                        <input type="file" id="nav-diag-file" accept=".jsonl,.log,application/x-ndjson,text/plain" hidden>
+                    </div>
+                    <div id="nav-diag-events" class="nav-diag-events"></div>
+                    <p class="journal-note">음성 안내는 ETS2/ATS 자체 음성 안내 및 음성 MOD 사용을 우선하며 별도 TTS는 포함하지 않습니다.</p>
+                </div>
+            </section>
         </div>
     </dialog>
     <script src="/journal.js"></script>

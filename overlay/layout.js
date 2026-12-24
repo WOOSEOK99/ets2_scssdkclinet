@@ -21,6 +21,18 @@
         ['lights', '자동차 조명', [9, 0, 3, 6], 3, 4],
         ['warnings', '시스템 경고', [9, 6, 3, 4], 3, 3]
     ];
+    const WIDGET_CATEGORIES = [
+        { key: 'driving', label: '주행 정보', ids: ['cluster', 'speed', 'rpm', 'gear', 'cruise', 'controls', 'retarder', 'clock'] },
+        { key: 'navigation', label: '내비게이션', ids: ['nav', 'limit', 'remaining', 'eta', 'nav-turn', 'nav-eta', 'nav-route'] },
+        { key: 'job', label: '운송 정보', ids: ['job', 'cargo', 'deadline', 'trailer-count', 'trailers', 'journal'] },
+        { key: 'vehicle', label: '차량 상태', ids: ['damage', 'fuel', 'adblue', 'power', 'coolant', 'oil', 'battery', 'brakes', 'axles', 'truck'] },
+        { key: 'alerts', label: '조명 및 경고', ids: ['lights', 'warnings', 'smart'] },
+        { key: 'etc', label: '기타 위젯', ids: [] }
+    ];
+    const WIDGET_CATEGORY_MAP = new Map();
+    for (const category of WIDGET_CATEGORIES) {
+        for (const id of category.ids) WIDGET_CATEGORY_MAP.set(id, category.key);
+    }
     const widgets = new Map();
     const $ = id => document.getElementById(id);
     const grid = document.querySelector('.dashboard-grid');
@@ -33,6 +45,12 @@
     let rowStep, rowGap;
     let openDesignId = null;
     let activePreviewUpdater = null;
+    let activeTab = 'profile';
+    let widgetFilter = 'all';
+    let settingsBody = null;
+    let tabButtons = [];
+    let tabPanels = [];
+    let filterButtons = [];
 
     function defaultValueSize(widget) {
         return widget?.large ? FONT_LIMITS.value.largeDef : FONT_LIMITS.value.def;
@@ -383,10 +401,91 @@
         return wrap;
     }
 
+    function syncFullscreenButton() {
+        const btn = $('dashboard-fullscreen');
+        if (btn) btn.textContent = document.fullscreenElement ? '전체 화면 종료' : '전체 화면';
+    }
+
+    function syncCompatibilitySection(id, open) {
+        const section = $(id);
+        if (!section) return;
+        section.open = open;
+        if (open) section.dispatchEvent(new Event('toggle'));
+    }
+
+    function setActiveTab(tabId, { preserveScroll = false, triggerHooks = true } = {}) {
+        const valid = tabButtons.some(btn => btn.dataset.tab === tabId) ? tabId : 'profile';
+        activeTab = valid;
+        for (const btn of tabButtons) {
+            const selected = btn.dataset.tab === valid;
+            btn.setAttribute('aria-selected', String(selected));
+            btn.tabIndex = selected ? 0 : -1;
+        }
+        for (const panel of tabPanels) {
+            panel.hidden = panel.dataset.tabPanel !== valid;
+        }
+        if (!preserveScroll && settingsBody) settingsBody.scrollTop = 0;
+        if (modal.open && triggerHooks) {
+            syncCompatibilitySection('map-manage-details', valid === 'maps');
+            syncCompatibilitySection('nav-diag-details', valid === 'other');
+        }
+        syncDesignDock();
+    }
+
+    function isWidgetUsed(item) {
+        return Boolean(item && item.visible);
+    }
+
+    function updateWidgetFilterCounts() {
+        const byId = new Map(items().map(item => [item.id, item]));
+        let all = 0;
+        let used = 0;
+        for (const id of widgets.keys()) {
+            all++;
+            if (isWidgetUsed(byId.get(id))) used++;
+        }
+        const counts = { all, used, unused: all - used };
+        for (const btn of filterButtons) {
+            const key = btn.dataset.widgetFilter;
+            btn.setAttribute('aria-pressed', String(key === widgetFilter));
+            const badge = btn.querySelector('[data-filter-count]');
+            if (badge && key in counts) badge.textContent = String(counts[key]);
+        }
+    }
+
+    function applyWidgetFilter() {
+        const list = $('widget-settings');
+        if (!list) return;
+        const byId = new Map(items().map(item => [item.id, item]));
+        let totalVisible = 0;
+        for (const group of list.querySelectorAll('.widget-category-group')) {
+            const wraps = [...group.querySelectorAll('.widget-setting-wrap')];
+            let visibleInGroup = 0;
+            let usedInGroup = 0;
+            for (const wrap of wraps) {
+                const used = isWidgetUsed(byId.get(wrap.dataset.widgetId));
+                if (used) usedInGroup++;
+                const match = widgetFilter === 'all' ? true : widgetFilter === 'used' ? used : !used;
+                wrap.hidden = !match;
+                if (match) visibleInGroup++;
+            }
+            group.hidden = visibleInGroup === 0;
+            totalVisible += visibleInGroup;
+            const countEl = group.querySelector('.widget-category-count');
+            if (countEl) {
+                countEl.textContent = widgetFilter === 'all'
+                    ? `${usedInGroup}/${wraps.length} 사용 중`
+                    : `${visibleInGroup}개`;
+            }
+        }
+        const empty = list.querySelector('.widget-empty-state');
+        if (empty) empty.hidden = totalVisible > 0;
+    }
+
     function syncDesignDock() {
         for (const widget of widgets.values()) widget.panel.classList.remove('widget-design-active');
         modal.classList.remove('dock-left', 'dock-right');
-        if (!modal.open || !openDesignId || !widgets.has(openDesignId)) return;
+        if (!modal.open || activeTab !== 'widgets' || !openDesignId || !widgets.has(openDesignId)) return;
         const panel = widgets.get(openDesignId).panel;
         panel.classList.add('widget-design-active');
         const rect = panel.getBoundingClientRect();
@@ -401,8 +500,10 @@
     function openWidgetDesign(id) {
         if (drag) { drag = null; paint(); }
         openDesignId = id;
+        if (widgetFilter === 'unused') widgetFilter = 'all';
         renderSettings();
         if (!modal.open) modal.showModal();
+        setActiveTab('widgets', { preserveScroll: true });
         syncDesignDock();
         const designPanel = $('widget-settings').querySelector('.widget-design-panel');
         designPanel?.scrollIntoView({ block: 'nearest' });
@@ -583,53 +684,80 @@
         const names = { wide: '대형 화면', landscape: '데스크톱 가로', compact: '태블릿·휴대폰 가로', tabletPortrait: '대형 세로', portrait: '소형 세로' };
         $('layout-viewport').textContent = names[viewport];
         const current = items();
-        if (openDesignId && !current.some(entry => entry.id === openDesignId)) openDesignId = null;
+        const byId = new Map(current.map(entry => [entry.id, entry]));
+        if (openDesignId && !byId.has(openDesignId)) openDesignId = null;
         const list = $('widget-settings');
         list.replaceChildren();
+        const buckets = new Map(WIDGET_CATEGORIES.map(category => [category.key, []]));
         for (const [id, widget] of widgets) {
-            const item = current.find(entry => entry.id === id);
-            const wrap = element('div', '', 'widget-setting-wrap');
-            const row = element('div', '', 'widget-setting');
-            row.append(element('strong', widget.title));
-            if (!item) {
-                row.append(action('추가', () => {
-                    const cols = sizes[viewport];
-                    const y = Math.max(0, ...items().filter(entry => entry.visible).map(entry => entry.y + entry.h));
-                    commitLayout([...items(), bounds({ id, x: 0, y, w: widget.minW, h: widget.minH }, widget, cols)]);
-                    renderSettings();
-                }));
-                wrap.append(row);
-            } else {
-                const color = element('input');
-                color.type = 'color';
-                color.value = item.color || '#3b82f6';
-                color.setAttribute('aria-label', widget.title + ' 강조색');
-                color.addEventListener('input', () => {
-                    changeWidget(id, { color: color.value });
-                    if (openDesignId === id && activePreviewUpdater) activePreviewUpdater();
-                });
-                const designToggle = action('디자인', () => {
-                    openDesignId = openDesignId === id ? null : id;
-                    renderSettings();
-                });
-                designToggle.setAttribute('aria-expanded', String(openDesignId === id));
-                row.append(toggleControl('표시', item.visible, visible => changeWidget(id, { visible })), color, designToggle,
-                    action('제거', () => {
-                        if (openDesignId === id) openDesignId = null;
-                        commitLayout(items().filter(entry => entry.id !== id));
+            const key = WIDGET_CATEGORY_MAP.get(id) || 'etc';
+            buckets.get(key).push([id, widget]);
+        }
+        for (const category of WIDGET_CATEGORIES) {
+            const entries = buckets.get(category.key);
+            if (!entries.length) continue;
+            const group = element('section', '', 'widget-category-group');
+            group.dataset.category = category.key;
+            const header = element('div', '', 'widget-category-header');
+            header.append(element('h3', category.label), element('span', '', 'widget-category-count'));
+            const groupList = element('div', '', 'widget-category-list');
+            for (const [id, widget] of entries) {
+                const item = byId.get(id);
+                const wrap = element('div', '', 'widget-setting-wrap');
+                wrap.dataset.widgetId = id;
+                const row = element('div', '', 'widget-setting');
+                row.append(element('strong', widget.title));
+                if (!item) {
+                    row.append(action('추가', () => {
+                        const cols = sizes[viewport];
+                        const y = Math.max(0, ...items().filter(entry => entry.visible).map(entry => entry.y + entry.h));
+                        commitLayout([...items(), bounds({ id, x: 0, y, w: widget.minW, h: widget.minH }, widget, cols)]);
                         renderSettings();
                     }));
-                if (widget.large) row.append(toggleControl('큰 글씨', item.large, large => changeWidget(id, { large })));
-                if (id === 'speed' || id === 'limit') row.append(toggleControl('mph', item.mph, mph => changeWidget(id, { mph })));
-                if (id === 'nav') row.append(
-                    toggleControl('주행 방향 고정', item.heading, heading => changeWidget(id, { heading })),
-                    toggleControl('속도 연동 확대', item.autoZoom, autoZoom => changeWidget(id, { autoZoom })),
-                    toggleControl('지나온 경로', item.trail, trail => changeWidget(id, { trail })));
-                wrap.append(row);
-                if (openDesignId === id) wrap.append(buildDesignPanel(id, widget));
+                    wrap.append(row);
+                } else {
+                    const color = element('input');
+                    color.type = 'color';
+                    color.value = item.color || '#3b82f6';
+                    color.setAttribute('aria-label', widget.title + ' 강조색');
+                    color.addEventListener('input', () => {
+                        changeWidget(id, { color: color.value });
+                        if (openDesignId === id && activePreviewUpdater) activePreviewUpdater();
+                    });
+                    const designToggle = action('디자인', () => {
+                        openDesignId = openDesignId === id ? null : id;
+                        renderSettings();
+                    });
+                    designToggle.classList.add('widget-design-toggle');
+                    designToggle.setAttribute('aria-expanded', String(openDesignId === id));
+                    row.append(toggleControl('표시', item.visible, visible => {
+                        changeWidget(id, { visible });
+                        updateWidgetFilterCounts();
+                    }), color, designToggle,
+                        action('제거', () => {
+                            if (openDesignId === id) openDesignId = null;
+                            commitLayout(items().filter(entry => entry.id !== id));
+                            renderSettings();
+                        }));
+                    if (widget.large) row.append(toggleControl('큰 글씨', item.large, large => changeWidget(id, { large })));
+                    if (id === 'speed' || id === 'limit') row.append(toggleControl('mph', item.mph, mph => changeWidget(id, { mph })));
+                    if (id === 'nav') row.append(
+                        toggleControl('주행 방향 고정', item.heading, heading => changeWidget(id, { heading })),
+                        toggleControl('속도 연동 확대', item.autoZoom, autoZoom => changeWidget(id, { autoZoom })),
+                        toggleControl('지나온 경로', item.trail, trail => changeWidget(id, { trail })));
+                    wrap.append(row);
+                    if (openDesignId === id) wrap.append(buildDesignPanel(id, widget));
+                }
+                groupList.append(wrap);
             }
-            list.append(wrap);
+            group.append(header, groupList);
+            list.append(group);
         }
+        const empty = element('p', '조건에 맞는 위젯이 없습니다.', 'widget-empty-state');
+        empty.hidden = true;
+        list.append(empty);
+        updateWidgetFilterCounts();
+        applyWidgetFilter();
         const warnings = $('smart-warning-settings');
         warnings.replaceChildren(...Object.entries(window.DashboardMetrics.warningLabels).map(([id, text]) => {
             return toggleControl(text, !profile().disabled.includes(id), enabled => {
@@ -638,6 +766,7 @@
                 save();
             });
         }));
+        syncFullscreenButton();
         syncDesignDock();
     }
 
@@ -702,12 +831,56 @@
             observer.observe(widget.content);
             observer.observe(widget.heading);
         }
+        settingsBody = modal.querySelector('.settings-body');
+        tabButtons = [...modal.querySelectorAll('.settings-tab')];
+        tabPanels = [...modal.querySelectorAll('[data-tab-panel]')];
+        filterButtons = [...modal.querySelectorAll('.widget-filter-btn')];
+        for (const btn of tabButtons) {
+            btn.addEventListener('click', () => setActiveTab(btn.dataset.tab));
+        }
+        const tablist = modal.querySelector('.settings-tabs');
+        if (tablist) {
+            tablist.addEventListener('keydown', event => {
+                const idx = tabButtons.indexOf(document.activeElement);
+                if (idx < 0) return;
+                let nextIdx = -1;
+                if (event.key === 'ArrowRight') nextIdx = (idx + 1) % tabButtons.length;
+                else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+                else if (event.key === 'Home') nextIdx = 0;
+                else if (event.key === 'End') nextIdx = tabButtons.length - 1;
+                if (nextIdx >= 0) {
+                    event.preventDefault();
+                    const nextBtn = tabButtons[nextIdx];
+                    nextBtn.focus();
+                    setActiveTab(nextBtn.dataset.tab);
+                }
+            });
+        }
+        for (const btn of filterButtons) {
+            btn.addEventListener('click', () => {
+                widgetFilter = btn.dataset.widgetFilter;
+                updateWidgetFilterCounts();
+                applyWidgetFilter();
+            });
+        }
+        document.addEventListener('fullscreenchange', syncFullscreenButton);
         state = load();
         refreshViewport();
         window.addEventListener('resize', refreshViewport);
-        $('layout-open').addEventListener('click', () => { renderSettings(); modal.showModal(); syncDesignDock(); });
+        $('layout-open').addEventListener('click', () => {
+            renderSettings();
+            modal.showModal();
+            setActiveTab(activeTab, { preserveScroll: false, triggerHooks: true });
+        });
         $('layout-close').addEventListener('click', () => modal.close());
-        modal.addEventListener('close', () => { openDesignId = null; syncDesignDock(); });
+        modal.addEventListener('close', () => {
+            openDesignId = null;
+            const mapDetails = $('map-manage-details');
+            if (mapDetails) mapDetails.open = false;
+            const diagDetails = $('nav-diag-details');
+            if (diagDetails) diagDetails.open = false;
+            syncDesignDock();
+        });
         $('layout-profile').addEventListener('change', event => selectProfile(Number(event.target.value)));
         $('layout-edit').addEventListener('click', () => { setEditing(!editing); modal.close(); });
         $('layout-drive').addEventListener('click', () => setEditing(false));
