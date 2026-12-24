@@ -1,18 +1,25 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Windows.Forms;
+using Newtonsoft.Json.Linq;
 
 namespace SCSSdkClient.Demo {
     internal sealed class ServerSettingsForm : Form {
         private readonly DashboardSettings _settings;
+        private readonly MapManager _maps;
         private readonly FlowLayoutPanel _content;
+        private ProgressBar _mapProgress;
+        private Label _mapJobLabel;
+        private Button _cancelMapBtn;
 
-        public ServerSettingsForm(DashboardSettings settings, bool serverRunning) {
+        public ServerSettingsForm(DashboardSettings settings, bool serverRunning, MapManager maps = null) {
             _settings = settings;
+            _maps = maps;
             Text = "서버 설정";
-            ClientSize = new Size(630, 385);
-            MinimumSize = new Size(650, 420);
+            ClientSize = new Size(650, 540);
+            MinimumSize = new Size(670, 560);
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Color.FromArgb(22, 27, 34);
             ForeColor = Color.WhiteSmoke;
@@ -31,10 +38,43 @@ namespace SCSSdkClient.Demo {
             });
             _content.Controls.Add(lan);
             AddLabel(serverRunning ? "연결을 해제하면 LAN 설정을 바꿀 수 있습니다." : "LAN을 켜면 연결 시작 후 접속 주소를 확인할 수 있습니다.");
+
+            if (_maps != null) {
+                AddLabel("──────────────── 지도 데이터 관리 ────────────────");
+                AddLabel("캐시 경로 · " + _maps.MapsRoot);
+                _mapJobLabel = AddLabel("지도 작업 대기 중");
+                _mapProgress = new ProgressBar { Width = 590, Height = 18, Minimum = 0, Maximum = 100 };
+                _content.Controls.Add(_mapProgress);
+                _cancelMapBtn = new Button { Text = "생성 취소", AutoSize = true, Enabled = false };
+                _cancelMapBtn.Click += (s, a) => Run(() => _maps.CancelGeneration());
+                _content.Controls.Add(_cancelMapBtn);
+                Action handler = () => {
+                    if (IsDisposed || !IsHandleCreated) return;
+                    try { BeginInvoke(new Action(RefreshMapJob)); } catch { }
+                };
+                _maps.StatusChanged += handler;
+                FormClosed += (s, a) => _maps.StatusChanged -= handler;
+                RefreshMapJob();
+            }
+        }
+
+        private void RefreshMapJob() {
+            if (_maps == null || _mapJobLabel == null) return;
+            var obj = JObject.FromObject(_maps.GetStatus());
+            var job = obj["job"];
+            string state = job?["state"]?.ToString() ?? "idle";
+            int pct = job?["percent"]?.Value<int>() ?? 0;
+            string msg = job?["message"]?.ToString() ?? "";
+            string err = job?["error"]?.ToString() ?? "";
+            _mapProgress.Value = Math.Max(0, Math.Min(100, pct));
+            _cancelMapBtn.Enabled = state == "running";
+            _mapJobLabel.Text = state == "idle"
+                ? "지도 작업 대기 중"
+                : $"{state.ToUpperInvariant()} · {pct}% · {msg}" + (string.IsNullOrEmpty(err) ? "" : $" ({err})");
         }
 
         private Label AddLabel(string text) {
-            var label = new Label { Text = text, AutoSize = true, MaximumSize = new Size(595, 0), Margin = new Padding(3, 6, 3, 4) };
+            var label = new Label { Text = text, AutoSize = true, MaximumSize = new Size(605, 0), Margin = new Padding(3, 6, 3, 4) };
             _content.Controls.Add(label);
             return label;
         }
@@ -43,6 +83,7 @@ namespace SCSSdkClient.Demo {
             var path = new TextBox { Width = 590, ReadOnly = true };
             var row = new FlowLayoutPanel { AutoSize = true };
             var status = AddLabel(game.Id);
+            var mapStatus = _maps != null ? AddLabel("") : null;
             _content.Controls.Add(path);
             _content.Controls.Add(row);
             var auto = new Button { Text = "Steam 검색", AutoSize = true };
@@ -50,6 +91,19 @@ namespace SCSSdkClient.Demo {
             var install = new Button { Text = "설치", AutoSize = true };
             var restore = new Button { Text = "이전 DLL 복구", AutoSize = true };
             row.Controls.AddRange(new Control[] { auto, browse, install, restore });
+
+            Button genMap = null, restoreMap = null;
+            if (_maps != null) {
+                genMap = new Button { Text = "지도 생성/업데이트", AutoSize = true };
+                restoreMap = new Button { Text = "이전 지도 복구", AutoSize = true };
+                row.Controls.Add(genMap);
+                row.Controls.Add(restoreMap);
+                genMap.Click += (sender, args) => Run(() => _maps.StartGeneration(game.Id, path.Text, 5));
+                restoreMap.Click += (sender, args) => Run(() => {
+                    if (MessageBox.Show(this, "백업한 이전 지도를 복구할까요?", game.Id, MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+                    _maps.RestoreBackup(game.Id);
+                });
+            }
 
             void LoadPath(bool search) {
                 _settings.GamePaths.TryGetValue(game.Id, out var folder);
@@ -69,6 +123,31 @@ namespace SCSSdkClient.Demo {
                 install.Text = installed ? "DLL 업데이트" : "설치";
                 install.Enabled = valid && !current && File.Exists(GameInstallation.Package);
                 restore.Enabled = valid && game.LatestBackup(path.Text) != null;
+
+                if (_maps != null && mapStatus != null) {
+                    var meta = _maps.ReadGeneratedMetadata(game.Id);
+                    bool hasBackup = _maps.ReadGeneratedMetadata(game.Id, _maps.BackupDir(game.Id)) != null;
+                    string ver = valid ? (game.GetGameVersion(path.Text) ?? "?") : "-";
+                    int dlcCount = valid ? game.GetDlcFiles(path.Text).Length : 0;
+                    if (meta != null) {
+                        string genVer = meta["gameVersion"]?.ToString() ?? "?";
+                        string genDate = meta["generatedAtUtc"]?.ToString() ?? "";
+                        if (genDate.Length >= 10) genDate = genDate.Substring(0, 10);
+                        mapStatus.Text = $"지도 · 생성됨 {genVer} ({genDate}) · 설치 {ver} / DLC {dlcCount}개";
+                    } else {
+                        mapStatus.Text = $"지도 · 내장 폴백 사용 중 · 설치 {ver} / DLC {dlcCount}개";
+                    }
+                    genMap.Enabled = valid;
+                    restoreMap.Enabled = hasBackup;
+                }
+            }
+
+            if (_maps != null) {
+                Action mapHandler = () => {
+                    if (IsDisposed || !IsHandleCreated) return;
+                    try { BeginInvoke(new Action(RefreshStatus)); } catch { }
+                };
+                _maps.MapUpdated += g => { if (g == game.Id) mapHandler(); };
             }
 
             auto.Click += (sender, args) => Run(() => {

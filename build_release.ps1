@@ -359,13 +359,31 @@ function Sync-ManagedOverlay([string]$srcRoot, [string]$dstRoot, [Collections.Ge
     }
 }
 
-function Build-MapGenerator([string]$msbuild, [string]$outDir, [string]$target) {
+function Build-MapGenerator([string]$vsInstall, [string]$msbuild, [string]$outDir, [string]$target) {
     $csproj = Join-Path $root 'tools/MapGenerator/MapGenerator.csproj'
     if (!(Test-Path -LiteralPath $csproj -PathType Leaf)) { return $false }
     New-Item -ItemType Directory -Path $outDir -Force | Out-Null
     Invoke-Build $msbuild $csproj @("/t:$target", '/p:Configuration=Release', '/p:Platform=x64', "/p:OutDir=$outDir/")
     $exe = Join-Path $outDir 'MapGenerator.exe'
     if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "MapGenerator build output missing: $exe" }
+
+    # Build MIT libdeflate.dll (x64) out-of-tree under build/obj/libdeflate/ so tools/libdeflate stays clean.
+    $libdeflateSrc = Join-Path $root 'tools/libdeflate'
+    if (Test-Path -LiteralPath (Join-Path $libdeflateSrc 'Makefile.msc') -PathType Leaf) {
+        $libWork = Join-Path $root 'build/obj/libdeflate'
+        if ($target -eq 'Rebuild' -or !(Test-Path -LiteralPath (Join-Path $libWork 'libdeflate.dll') -PathType Leaf)) {
+            Clear-Directory $libWork
+            New-Item -ItemType Directory -Path $libWork -Force | Out-Null
+            Copy-Item -Path (Join-Path $libdeflateSrc '*') -Destination $libWork -Recurse -Force
+            $vcvars = Join-Path $vsInstall 'VC/Auxiliary/Build/vcvars64.bat'
+            if (!(Test-Path -LiteralPath $vcvars -PathType Leaf)) { throw "vcvars64.bat not found: $vcvars" }
+            & cmd.exe /c "call `"$vcvars`" >nul && cd /d `"$libWork`" && nmake /nologo /f Makefile.msc libdeflate.dll"
+            if ($LASTEXITCODE -ne 0) { throw "libdeflate.dll build failed ($LASTEXITCODE)." }
+        }
+        $builtDll = Join-Path $libWork 'libdeflate.dll'
+        Assert-X64Dll $builtDll
+        Copy-Item -LiteralPath $builtDll -Destination (Join-Path $outDir 'libdeflate.dll') -Force
+    }
     return $true
 }
 
@@ -434,7 +452,7 @@ try {
 
         $hasMapGen = Test-Path -LiteralPath (Join-Path $root 'tools/MapGenerator/MapGenerator.csproj') -PathType Leaf
         $mapGenHash = if ($hasMapGen) {
-            Get-InputsHash @('tools/TsMap', 'tools/MapGenerator') @('/bin/', '/obj/', '/packages/') "toolset=$($vs.Toolset)"
+            Get-InputsHash @('tools/TsMap', 'tools/MapGenerator', 'tools/libdeflate') @('/bin/', '/obj/', '/packages/') "toolset=$($vs.Toolset)"
         } else { '' }
 
         $cppOk = $prevManifest -and ($prevManifest.cppHash -eq $cppHash) -and (Test-Path -LiteralPath (Join-Path $release 'plugins/scs-telemetry.dll') -PathType Leaf)
@@ -446,7 +464,8 @@ try {
             (Test-Path -LiteralPath (Join-Path $release 'SCSSdkClient.dll') -PathType Leaf) -and
             (Test-Path -LiteralPath (Join-Path $release 'Newtonsoft.Json.dll') -PathType Leaf)
         $mapGenOk = !$hasMapGen -or ($prevManifest -and ($prevManifest.mapGenHash -eq $mapGenHash) -and
-            (Test-Path -LiteralPath (Join-Path $release 'tools/MapGenerator.exe') -PathType Leaf))
+            (Test-Path -LiteralPath (Join-Path $release 'tools/MapGenerator.exe') -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $release 'tools/libdeflate.dll') -PathType Leaf))
 
         $needCpp = !$cppOk
         $needCs = !$csOk
@@ -495,7 +514,7 @@ try {
         if ($needMapGen) {
             Write-Host '[2.5/4] MapGenerator 변경 감지: 증분 빌드 중...'
             $mapGenStage = Join-Path $build 'tools'
-            Build-MapGenerator $vs.MsBuild $mapGenStage 'Build' | Out-Null
+            Build-MapGenerator $vs.Install $vs.MsBuild $mapGenStage 'Build' | Out-Null
         } elseif ($hasMapGen) {
             Write-Host '[2.5/4] MapGenerator 변경 없음: 기존 도구 재사용.'
         }
@@ -568,7 +587,7 @@ try {
     $csHash = Get-InputsHash $csEntries @('/bin/', '/obj/', '/packages/', '\.user$', '\.suo$')
     $hasMapGen = Test-Path -LiteralPath (Join-Path $root 'tools/MapGenerator/MapGenerator.csproj') -PathType Leaf
     $mapGenHash = if ($hasMapGen) {
-        Get-InputsHash @('tools/TsMap', 'tools/MapGenerator') @('/bin/', '/obj/', '/packages/') "toolset=$($vs.Toolset)"
+        Get-InputsHash @('tools/TsMap', 'tools/MapGenerator', 'tools/libdeflate') @('/bin/', '/obj/', '/packages/') "toolset=$($vs.Toolset)"
     } else { '' }
 
     $plugins = Join-Path $stage 'plugins'
@@ -589,7 +608,7 @@ try {
 
     if ($hasMapGen) {
         Write-Host '[2.5/4] Building MapGenerator (x64)...'
-        Build-MapGenerator $vs.MsBuild (Join-Path $stage 'tools') 'Rebuild' | Out-Null
+        Build-MapGenerator $vs.Install $vs.MsBuild (Join-Path $stage 'tools') 'Rebuild' | Out-Null
     }
 
     Write-Host '[3/4] Copying the dashboard and game maps...'

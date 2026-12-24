@@ -89,6 +89,36 @@ namespace SCSSdkClient.Demo {
             return null;
         }
 
+        public string GetGameVersion(string folder) {
+            if (!IsGameFolder(folder)) return null;
+            var exe = Path.Combine(folder, "bin", "win_x64", _process + ".exe");
+            var info = FileVersionInfo.GetVersionInfo(exe);
+            return !string.IsNullOrWhiteSpace(info.ProductVersion) ? info.ProductVersion.Trim() : info.FileVersion?.Trim();
+        }
+
+        public string GetBuildId(string folder) {
+            if (string.IsNullOrWhiteSpace(folder)) return null;
+            try {
+                var parent = Directory.GetParent(folder.TrimEnd('\\', '/')); // common
+                var steamapps = parent?.Parent;
+                if (steamapps == null) return null;
+                string manifest = Path.Combine(steamapps.FullName, "appmanifest_" + _appId + ".acf");
+                if (!File.Exists(manifest)) return null;
+                var m = Regex.Match(File.ReadAllText(manifest), "\"buildid\"\\s*\"(\\d+)\"");
+                return m.Success ? m.Groups[1].Value : null;
+            } catch { return null; }
+        }
+
+        public string[] GetDlcFiles(string folder) {
+            if (!IsGameFolder(folder)) return new string[0];
+            try {
+                return Directory.EnumerateFiles(folder, "dlc_*.scs")
+                    .Select(Path.GetFileName)
+                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+            } catch { return new string[0]; }
+        }
+
         private static IEnumerable<string> SteamRoots() {
             yield return Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string;
             foreach (var view in new[] { RegistryView.Registry32, RegistryView.Registry64 }) {

@@ -41,6 +41,8 @@ namespace SCSSdkClient.Demo {
         public IReadOnlyList<string> Urls => _urls;
         public IReadOnlyList<string> AccessWarnings => _accessWarnings;
         internal TripJournal Journal { get; set; }
+        internal MapManager Maps { get; set; }
+        internal RoadRouter Router { get; set; }
 
         public TelemetryWebSocketServer(int port = 25555, string overlayRoot = null) {
             Port = port;
@@ -433,21 +435,43 @@ namespace SCSSdkClient.Demo {
                     await HandleClient(webSocket.WebSocket).ConfigureAwait(false);
                     return;
                 }
+                string path = request.Url.AbsolutePath;
+                if (request.HttpMethod == "POST" && path.StartsWith("/api/maps/", StringComparison.Ordinal)) {
+                    if (!IPAddress.IsLoopback(request.RemoteEndPoint.Address)) {
+                        context.Response.StatusCode = 403;
+                        return;
+                    }
+                    string origin = request.Headers["Origin"];
+                    if (origin != null && !string.Equals(origin, request.Url.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase)) {
+                        context.Response.StatusCode = 403;
+                        return;
+                    }
+                    await ServeMapsPost(context).ConfigureAwait(false);
+                    return;
+                }
                 if (request.HttpMethod != "GET" && request.HttpMethod != "HEAD") {
                     context.Response.StatusCode = 405;
-                    context.Response.AddHeader("Allow", "GET, HEAD");
+                    context.Response.AddHeader("Allow", "GET, HEAD, POST");
                     return;
                 }
                 context.Response.AddHeader("X-Content-Type-Options", "nosniff");
-                if (request.Url.AbsolutePath == "/" && IPAddress.IsLoopback(request.RemoteEndPoint.Address))
+                if (path == "/" && IPAddress.IsLoopback(request.RemoteEndPoint.Address))
                     context.Response.AddHeader("X-ETS2-Instance", _instanceId);
-                if (request.Url.AbsolutePath == "/api/access") {
+                if (path == "/api/access") {
                     byte[] bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { urls = Urls, warnings = AccessWarnings }));
                     await WriteResponse(context, "application/json; charset=utf-8", bytes).ConfigureAwait(false);
                     return;
                 }
-                if (request.Url.AbsolutePath.StartsWith("/api/journal", StringComparison.Ordinal)) {
+                if (path.StartsWith("/api/journal", StringComparison.Ordinal)) {
                     await ServeJournal(context).ConfigureAwait(false);
+                    return;
+                }
+                if (path.StartsWith("/api/maps", StringComparison.Ordinal)) {
+                    await ServeMapsGet(context).ConfigureAwait(false);
+                    return;
+                }
+                if (path == "/api/nav/route") {
+                    await ServeRoute(context).ConfigureAwait(false);
                     return;
                 }
                 await ServeFile(context).ConfigureAwait(false);
@@ -483,6 +507,135 @@ namespace SCSSdkClient.Demo {
             { ".css", "text/css; charset=utf-8" }, { ".json", "application/json; charset=utf-8" },
             { ".png", "image/png" }, { ".txt", "text/plain; charset=utf-8" }
         };
+
+        private async Task ServeMapsGet(HttpListenerContext context) {
+            var maps = Maps;
+            if (maps == null) { context.Response.StatusCode = 503; return; }
+            string path = context.Request.Url.AbsolutePath;
+            if (path == "/api/maps/status") {
+                byte[] bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(maps.GetStatus()));
+                await WriteResponse(context, "application/json; charset=utf-8", bytes).ConfigureAwait(false);
+                return;
+            }
+            // /api/maps/{game}/{resource...}
+            string[] parts = path.TrimStart('/').Split('/');
+            if (parts.Length < 4) { context.Response.StatusCode = 404; return; }
+            string game = parts[2];
+            if (!string.Equals(game, "ets2", StringComparison.OrdinalIgnoreCase) && !string.Equals(game, "ats", StringComparison.OrdinalIgnoreCase)) {
+                context.Response.StatusCode = 404;
+                return;
+            }
+            string resource = parts[3];
+            if (parts.Length == 4 && resource == "metadata") {
+                var meta = maps.GetEffectiveMetadata(game);
+                await WriteResponse(context, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(meta))).ConfigureAwait(false);
+                return;
+            }
+            if (parts.Length == 4 && resource == "cities") {
+                string json = maps.GetCitiesJson(game);
+                await WriteResponse(context, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json)).ConfigureAwait(false);
+                return;
+            }
+            if (parts.Length == 4 && resource == "pois") {
+                string json = maps.GetPoisJson(game);
+                await WriteResponse(context, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json)).ConfigureAwait(false);
+                return;
+            }
+            if (parts.Length == 4 && resource == "graph-info") {
+                var info = Router != null ? Router.GetGraphInfo(game) : new { available = false, game = game.ToUpperInvariant() };
+                await WriteResponse(context, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(info))).ConfigureAwait(false);
+                return;
+            }
+            if (resource == "tiles" && parts.Length >= 5) {
+                string[] tileSegs = parts.Skip(4).ToArray();
+                if (!tileSegs.Last().EndsWith(".png", StringComparison.OrdinalIgnoreCase)) {
+                    context.Response.StatusCode = 404;
+                    return;
+                }
+                string file = maps.ResolveTileFile(game, tileSegs);
+                if (file == null) { context.Response.StatusCode = 404; return; }
+                using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 16384, true)) {
+                    context.Response.ContentType = "image/png";
+                    context.Response.ContentLength64 = stream.Length;
+                    context.Response.AddHeader("Cache-Control", "no-cache");
+                    if (context.Request.HttpMethod == "GET") await stream.CopyToAsync(context.Response.OutputStream).ConfigureAwait(false);
+                }
+                return;
+            }
+            context.Response.StatusCode = 404;
+        }
+
+        private async Task ServeMapsPost(HttpListenerContext context) {
+            var maps = Maps;
+            if (maps == null) { context.Response.StatusCode = 503; return; }
+            string path = context.Request.Url.AbsolutePath;
+            var query = System.Web.HttpUtility.ParseQueryString(context.Request.Url.Query);
+            try {
+                if (path == "/api/maps/generate") {
+                    string game = query["game"];
+                    int maxZoom = 5;
+                    if (int.TryParse(query["maxZoom"], out int mz)) maxZoom = mz;
+                    maps.StartGeneration(game, null, maxZoom);
+                    await WriteResponse(context, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { ok = true }))).ConfigureAwait(false);
+                    return;
+                }
+                if (path == "/api/maps/cancel") {
+                    maps.CancelGeneration();
+                    await WriteResponse(context, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { ok = true }))).ConfigureAwait(false);
+                    return;
+                }
+                if (path == "/api/maps/restore") {
+                    string game = query["game"];
+                    maps.RestoreBackup(game);
+                    await WriteResponse(context, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { ok = true }))).ConfigureAwait(false);
+                    return;
+                }
+                context.Response.StatusCode = 404;
+            } catch (Exception ex) {
+                context.Response.StatusCode = 400;
+                byte[] err = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { ok = false, message = ex.Message }));
+                await WriteResponse(context, "application/json; charset=utf-8", err).ConfigureAwait(false);
+            }
+        }
+
+        private async Task ServeRoute(HttpListenerContext context) {
+            var router = Router;
+            if (router == null) {
+                byte[] body = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { ok = false, reason = "no_graph", message = "경로 탐색 엔진이 초기화되지 않았습니다." }));
+                await WriteResponse(context, "application/json; charset=utf-8", body).ConfigureAwait(false);
+                return;
+            }
+            var q = System.Web.HttpUtility.ParseQueryString(context.Request.Url.Query);
+            string game = q["game"] ?? "ETS2";
+            string mode = q["mode"] ?? "highway";
+            var pts = new List<(double x, double z)>();
+            if (TryParsePoint(q["from"], out var fromPt)) pts.Add(fromPt);
+            string wpRaw = q["wp"];
+            if (!string.IsNullOrWhiteSpace(wpRaw)) {
+                foreach (var seg in wpRaw.Split(';')) {
+                    if (TryParsePoint(seg, out var wp)) pts.Add(wp);
+                }
+            }
+            if (TryParsePoint(q["to"], out var toPt)) pts.Add(toPt);
+            double? heading = null;
+            if (double.TryParse(q["heading"], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double hVal))
+                heading = hVal;
+
+            string json = await Task.Run(() => router.Route(game, pts, mode, heading)).ConfigureAwait(false);
+            await WriteResponse(context, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json)).ConfigureAwait(false);
+        }
+
+        private static bool TryParsePoint(string raw, out (double x, double z) pt) {
+            pt = default;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            var parts = raw.Split(',');
+            if (parts.Length != 2) return false;
+            if (!double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double x)) return false;
+            if (!double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double z)) return false;
+            if (double.IsNaN(x) || double.IsInfinity(x) || double.IsNaN(z) || double.IsInfinity(z)) return false;
+            pt = (x, z);
+            return true;
+        }
 
         private async Task ServeJournal(HttpListenerContext context) {
             var journal = Journal;

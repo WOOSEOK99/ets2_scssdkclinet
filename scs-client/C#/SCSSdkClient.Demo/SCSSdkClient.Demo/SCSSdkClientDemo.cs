@@ -18,6 +18,8 @@ namespace SCSSdkClient.Demo {
         private TelemetryWebSocketServer _wsServer;
         private TripJournal _journal;
         private DashboardSettings _settings;
+        private MapManager _mapManager;
+        private RoadRouter _roadRouter;
         private volatile string _runningGame;
         private SCSTelemetry.SpecialEvents _lastEvents;
 
@@ -39,12 +41,14 @@ namespace SCSSdkClient.Demo {
                 _settings = new DashboardSettings();
                 Log("설정을 읽을 수 없습니다. " + ex.Message, LogLevel.Warning);
             }
+            _mapManager = new MapManager(_settings);
+            _roadRouter = new RoadRouter(_mapManager);
             var settingsButton = new Button {
                 Text = "서버 설정", Location = new Point(160, 38), Size = new Size(110, 36),
                 FlatStyle = FlatStyle.Flat, ForeColor = Color.WhiteSmoke
             };
             settingsButton.Click += (sender, args) => {
-                using (var dialog = new ServerSettingsForm(_settings, _connected)) dialog.ShowDialog(this);
+                using (var dialog = new ServerSettingsForm(_settings, _connected, _mapManager)) dialog.ShowDialog(this);
             };
             panelTop.Controls.Add(settingsButton);
             btnOpenDashboard.Enabled = false;
@@ -125,6 +129,8 @@ namespace SCSSdkClient.Demo {
                 btnConnect.Enabled = false;
                 try {
                     var server = new TelemetryWebSocketServer(25555);
+                    server.Maps = _mapManager;
+                    server.Router = _roadRouter;
                     _wsServer = server;
                     server.ClientConnected += OnWsClientConnected;
                     server.ClientDisconnected += OnWsClientDisconnected;
