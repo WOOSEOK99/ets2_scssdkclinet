@@ -11,6 +11,7 @@ namespace SCSSdkClient.Demo {
         // ── 핵심 객체 ─────────────────────────────────────────────────────
         public SCSSdkTelemetry Telemetry;
         private TelemetryWebSocketServer _wsServer;
+        private DashboardSettings _settings;
 
         // ── 상태 추적 ─────────────────────────────────────────────────────
         private bool _connected   = false;   // 게임(공유메모리) 연결 여부
@@ -26,6 +27,19 @@ namespace SCSSdkClient.Demo {
         // ── 생성자 ────────────────────────────────────────────────────────
         public SCSSdkClientDemo() {
             InitializeComponent();
+            try { _settings = DashboardSettings.Load(); }
+            catch (Exception ex) {
+                _settings = new DashboardSettings();
+                Log("설정을 읽을 수 없습니다. " + ex.Message, LogLevel.Warning);
+            }
+            var settingsButton = new Button {
+                Text = "서버 설정", Location = new Point(160, 38), Size = new Size(110, 36),
+                FlatStyle = FlatStyle.Flat, ForeColor = Color.WhiteSmoke
+            };
+            settingsButton.Click += (sender, args) => {
+                using (var dialog = new ServerSettingsForm(_settings)) dialog.ShowDialog(this);
+            };
+            panelTop.Controls.Add(settingsButton);
             timerUI.Start();
             Log("앱 시작됨. '연결 시작' 버튼을 눌러 게임 텔레메트리 수신을 시작하세요.", LogLevel.Info);
             Log($"WebSocket 서버 주소: ws://localhost:25555/", LogLevel.Info);
