@@ -142,6 +142,21 @@ ETS2/ATS를 실행하면 실시간으로 다음 정보가 대시보드에 표시
 .\build_release.bat
 ```
 
+변경된 구성요소만 빠르게 갱신하거나 웹 리소스만 복사하려면 다음 스크립트를 사용합니다 (모두 `--no-pause` 지원).
+
+| 스크립트 | 역할 |
+| --- | --- |
+| `build_release.bat` | C++, C#, `MapGenerator`(+`libdeflate`) 전체 빌드 및 지도 타일 포함 최종 `release\` 게시 |
+| `build_fast.bat` | 변경된 구성요소만 증분 빌드하고 지도 타일 복사 없이 `release\` 갱신 |
+| `update_overlay.bat` | 컴파일 없이 HTML/CSS/JS 웹 리소스만 증분 복사 및 삭제·이름변경 동기화 |
+
+### 내비게이션 고도화 (NAV 2~5)
+
+- **최신 지도 생성 및 관리**: Steam 설치 경로의 ETS2/ATS 게임 파일에서 MIT `TsMap` 기반 `MapGenerator.exe`로 최신 타일·도시·회사·시설 POI·도로 그래프를 `%LOCALAPPDATA%\ETSTelemetryDashboard\maps\<ets2|ats>\`에 생성합니다 (서버 재컴파일 불필요, 실패·취소 시 기존 정상 지도 유지, 미생성 시 내장 지도 폴백).
+- **검색 및 POI**: 도시·국가·회사·주유소·휴게소·정비소·차고·페리·열차 검색, 가까운 시설 조회, POI 카테고리 토글, 지도 클릭 목적지/경유지 선택, 현재 운송 화물 목적지 회사 자동 매칭.
+- **자체 경로 탐색 및 실시간 안내**: 실제 도로·`.ppd` 프리팹 `navi_node`·페리/열차 그래프 기반 A* 경로 탐색(최단거리/고속도로 우선, 일방통행, 경유지), 실시간 경로 매칭, 75m/3초 이탈 감지 및 자동 재탐색, 다음 방향 안내·도착 예정·경로 정보 독립 위젯 제공. 게임 SDK GPS와 자체 경로는 구분 표시됩니다.
+- 상세 설계, 외부 라이선스([THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)), 실측 결과, NAV 6~7 조사 및 실게임 확인 항목은 [내비게이션 개발 문서](guides/navigation-development.md)를 참고하세요.
+
 스크립트가 Visual Studio를 찾아 C++ Release x64와 C# 서버를 새로 빌드하고, DLL 아키텍처와 필수 파일을 확인한 뒤 `release/`에 게시합니다. 이전 배포본은 해당 빌드의 `build/release-…/previous/`에 남습니다. 자동 실행에는 `build_release.bat --no-pause`를 사용합니다.
 
 자동화 검증은 `powershell -NoProfile -File tests/dashboard-smoke.ps1`로 실행합니다. 브라우저 검증에는 Node.js 22 이상과 Chrome 또는 Edge가 필요합니다. 구현 범위, SDK 데이터 단위, 검증 기록과 실기기 확인 항목은 [개발 및 검증 문서](guides/dashboard-development.md)에 기록합니다.
