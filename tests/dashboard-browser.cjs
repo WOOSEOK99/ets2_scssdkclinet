@@ -109,7 +109,193 @@ async function test() {
     assert.equal(await evaluate("document.getElementById('bar-throttle').style.width"), '50%');
     assert.equal(await evaluate("document.getElementById('svg-beamLow-l').classList.contains('beam-low')"), true);
     assert.equal(await evaluate("(() => { const frame = structuredClone(testFrame); frame.truck.speed.kph = 83; updateUI(frame); updateUI(frame); return [...document.querySelectorAll('.toast')].filter(t => t.textContent.includes('제한속도')).length; })()"), 1);
+
+    // Verify rendered gauge geometry (height & width), clamping (0~100%), and colors across all linear gauges
+    const GREEN = 'rgb(16, 185, 129)';
+    const BLUE = 'rgb(59, 130, 246)';
+    const ORANGE = 'rgb(245, 158, 11)';
+    const RED = 'rgb(239, 68, 68)';
+    async function measureBar(id) {
+        return evaluate(`(() => {
+            const inner = document.getElementById(${JSON.stringify(id)});
+            const outer = inner.parentElement;
+            const iRect = inner.getBoundingClientRect();
+            const oRect = outer.getBoundingClientRect();
+            return {
+                styleLeft: inner.style.left,
+                styleWidth: inner.style.width,
+                offsetLeft: iRect.left - oRect.left,
+                innerW: iRect.width,
+                innerH: iRect.height,
+                outerW: oRect.width,
+                outerH: oRect.height,
+                bg: getComputedStyle(inner).backgroundColor
+            };
+        })()`);
+    }
+    async function assertSteeringRendered(expectedLeftPct, expectedWidthPct, label) {
+        let m;
+        await wait(async () => {
+            m = await measureBar('bar-steering');
+            if (!(m.outerW > 0 && m.outerH > 0)) return false;
+            const targetLeft = m.outerW * (expectedLeftPct / 100);
+            const targetW = m.outerW * (expectedWidthPct / 100);
+            const leftOk = Math.abs(m.offsetLeft - targetLeft) <= 1.5;
+            const widthOk = expectedWidthPct === 0 ? Math.abs(m.innerW) <= 0.5 : Math.abs(m.innerW - targetW) <= 1.5;
+            return leftOk && widthOk && Math.abs(m.innerH - m.outerH) < 0.5 && m.bg === BLUE;
+        }, `${label} did not render left=${expectedLeftPct}% width=${expectedWidthPct}% (last: ${JSON.stringify(await measureBar('bar-steering'))})`);
+        assert.equal(m.styleLeft, `${expectedLeftPct}%`, `${label} style.left`);
+        assert.equal(m.styleWidth, `${expectedWidthPct}%`, `${label} style.width`);
+        assert.ok(m.outerH > 0 && Math.abs(m.innerH - m.outerH) < 0.5, `${label} height (${m.innerH} vs ${m.outerH})`);
+        assert.ok(Math.abs(m.offsetLeft - m.outerW * (expectedLeftPct / 100)) <= 1.5, `${label} offsetLeft (${m.offsetLeft} vs ${m.outerW * (expectedLeftPct / 100)})`);
+        if (expectedWidthPct === 0) assert.ok(Math.abs(m.innerW) <= 0.5, `${label} width at 0%`);
+        else assert.ok(Math.abs(m.innerW - m.outerW * (expectedWidthPct / 100)) <= 1.5, `${label} width (${m.innerW} vs ${m.outerW * (expectedWidthPct / 100)})`);
+        assert.equal(m.bg, BLUE, `${label} background color`);
+    }
+    async function assertBarRendered(id, expectedPct, expectedBg, label = id) {
+        const expectedRatio = expectedPct / 100;
+        let m;
+        await wait(async () => {
+            m = await measureBar(id);
+            if (!(m.outerW > 0 && m.outerH > 0)) return false;
+            const targetW = m.outerW * expectedRatio;
+            const widthOk = expectedPct === 0 ? Math.abs(m.innerW) <= 0.5 : Math.abs(m.innerW - targetW) <= 1.5;
+            return widthOk && Math.abs(m.innerH - m.outerH) < 0.5 && m.bg === expectedBg;
+        }, `${label} did not render ${expectedPct}% with ${expectedBg} (last: ${JSON.stringify(await measureBar(id))})`);
+        assert.equal(m.styleWidth, `${expectedPct}%`, `${label} style.width`);
+        assert.ok(m.outerH > 0 && Math.abs(m.innerH - m.outerH) < 0.5, `${label} height (${m.innerH} vs ${m.outerH})`);
+        assert.ok(m.outerW > 0, `${label} outer width > 0`);
+        if (expectedPct === 0) assert.ok(Math.abs(m.innerW) <= 0.5, `${label} width at 0%`);
+        else assert.ok(Math.abs(m.innerW - m.outerW * expectedRatio) <= 1.5, `${label} width (${m.innerW} vs ${m.outerW * expectedRatio})`);
+        assert.equal(m.bg, expectedBg, `${label} background color`);
+    }
+
+    // 1. Diesel & AdBlue at 0%, 25%, 50%, 75%, 100%
+    for (const pct of [0, 25, 50, 75, 100]) {
+        const fuelAmt = 400 * (pct / 100);
+        const adblueAmt = 80 * (pct / 100);
+        await evaluate(`(() => {
+            const f = structuredClone(testFrame);
+            f.truck.fuel.capacity = 400; f.truck.fuel.amount = ${fuelAmt}; f.truck.fuel.range = ${Math.round(pct * 10)}; f.truck.fuel.warning = false;
+            f.truck.adblue.capacity = 80; f.truck.adblue.amount = ${adblueAmt}; f.truck.adblue.warning = false;
+            updateUI(f);
+        })()`);
+        assert.equal(await evaluate("document.getElementById('fuel-text').textContent"), `${Math.round(fuelAmt)}L (${Math.round(pct * 10)}km)`);
+        assert.equal(await evaluate("document.getElementById('adblue-text').textContent"), `${Math.round(adblueAmt)}L`);
+        await assertBarRendered('fuel-bar', pct, GREEN, `fuel-bar@${pct}%`);
+        await assertBarRendered('adblue-bar', pct, BLUE, `adblue-bar@${pct}%`);
+    }
+
+    // 2. Clamping: negative, zero capacity, and overflow
+    await evaluate(`(() => {
+        const f = structuredClone(testFrame);
+        f.truck.fuel.capacity = 400; f.truck.fuel.amount = -40; f.truck.fuel.warning = false;
+        f.truck.adblue.capacity = 0; f.truck.adblue.amount = 20; f.truck.adblue.warning = false;
+        updateUI(f);
+    })()`);
+    assert.equal(await evaluate("document.getElementById('adblue-text').textContent"), '—');
+    await assertBarRendered('fuel-bar', 0, GREEN, 'fuel-bar@negative');
+    await assertBarRendered('adblue-bar', 0, BLUE, 'adblue-bar@zero-cap');
+
+    await evaluate(`(() => {
+        const f = structuredClone(testFrame);
+        f.truck.fuel.capacity = 400; f.truck.fuel.amount = 600; f.truck.fuel.warning = false;
+        f.truck.adblue.capacity = 80; f.truck.adblue.amount = 120; f.truck.adblue.warning = false;
+        updateUI(f);
+    })()`);
+    await assertBarRendered('fuel-bar', 100, GREEN, 'fuel-bar@overflow');
+    await assertBarRendered('adblue-bar', 100, BLUE, 'adblue-bar@overflow');
+
+    // 3. Warning color toggles (red when warning=true, back to green/blue when cleared)
+    await evaluate(`(() => {
+        const f = structuredClone(testFrame);
+        f.truck.fuel.capacity = 400; f.truck.fuel.amount = 40; f.truck.fuel.warning = true;
+        f.truck.adblue.capacity = 80; f.truck.adblue.amount = 8; f.truck.adblue.warning = true;
+        updateUI(f);
+    })()`);
+    await assertBarRendered('fuel-bar', 10, RED, 'fuel-bar@warning');
+    await assertBarRendered('adblue-bar', 10, RED, 'adblue-bar@warning');
+
+    await evaluate(`(() => {
+        const f = structuredClone(testFrame);
+        f.truck.fuel.capacity = 400; f.truck.fuel.amount = 200; f.truck.fuel.warning = false;
+        f.truck.adblue.capacity = 80; f.truck.adblue.amount = 40; f.truck.adblue.warning = false;
+        updateUI(f);
+    })()`);
+    await assertBarRendered('fuel-bar', 50, GREEN, 'fuel-bar@warning-cleared');
+    await assertBarRendered('adblue-bar', 50, BLUE, 'adblue-bar@warning-cleared');
+
+    // 4. All other linear gauges (damage + pedals + steering) across ratios including clamping
+    await evaluate(`(() => {
+        const f = structuredClone(testFrame);
+        f.truck.damage = { engine: 0.05, transmission: 0.25, chassis: 0.5, cabin: 0.75, wheelsAvg: 1.0 };
+        f.trailers = [{ attached: true, name: 'Mock Trailer', damage: { chassis: 1.25, body: 0, wheels: 0 } }];
+        f.controls.game = { steering: -0.5, throttle: 0.75, brake: 0.25, clutch: 1.0 };
+        updateUI(f);
+    })()`);
+    await assertBarRendered('dmg-engine', 5, ORANGE, 'dmg-engine@5%');
+    await assertBarRendered('dmg-trans', 25, RED, 'dmg-trans@25%');
+    await assertBarRendered('dmg-chassis', 50, RED, 'dmg-chassis@50%');
+    await assertBarRendered('dmg-cabin', 75, RED, 'dmg-cabin@75%');
+    await assertBarRendered('dmg-wheels', 100, RED, 'dmg-wheels@100%');
+    await assertBarRendered('dmg-trl-chassis', 100, RED, 'dmg-trl-chassis@overflow');
+    await assertSteeringRendered(25, 25, 'bar-steering@-0.5');
+    await assertBarRendered('bar-throttle', 75, GREEN, 'bar-throttle@75%');
+    await assertBarRendered('bar-brake', 25, RED, 'bar-brake@25%');
+    await assertBarRendered('bar-clutch', 100, ORANGE, 'bar-clutch@100%');
+
+    // 5. Steering direction/center & 운전 입력 widget (%) consistency check
+    await evaluate("document.getElementById('layout-open').click();" +
+        "[...document.querySelectorAll('.widget-setting')].find(row => row.querySelector('strong').textContent === '운전 입력').querySelector('button').click();" +
+        "document.getElementById('layout-close').click();");
+    await wait(() => evaluate("DashboardLayout.options('controls').visible"), '운전 입력 widget did not appear');
+
+    for (const sample of [
+        { s: -0.5, t: 0.75, b: 0.25, c: 1.0, steerL: 25, steerW: 25, texts: ['-50.0%', '75.0%', '25.0%', '100.0%'], label: 'controls@left' },
+        { s: 0.5, t: 0, b: 0.5, c: 0.25, steerL: 50, steerW: 25, texts: ['50.0%', '0.0%', '50.0%', '25.0%'], label: 'controls@right' },
+        { s: 0, t: 0.5, b: 0, c: 0, steerL: 50, steerW: 0, texts: ['0.0%', '50.0%', '0.0%', '0.0%'], label: 'controls@center' }
+    ]) {
+        await evaluate(`(() => {
+            const f = structuredClone(testFrame);
+            f.controls.game = { steering: ${sample.s}, throttle: ${sample.t}, brake: ${sample.b}, clutch: ${sample.c} };
+            updateUI(f);
+        })()`);
+        const widgetTexts = await evaluate("[...document.querySelectorAll('#panel-controls .info-row > span:last-child')].map(el => el.textContent)");
+        assert.deepEqual(widgetTexts, sample.texts, `${sample.label} widget % text mismatch`);
+        await assertSteeringRendered(sample.steerL, sample.steerW, `${sample.label} bar-steering`);
+        await assertBarRendered('bar-throttle', sample.t * 100, GREEN, `${sample.label} bar-throttle`);
+        await assertBarRendered('bar-brake', sample.b * 100, RED, `${sample.label} bar-brake`);
+        await assertBarRendered('bar-clutch', sample.c * 100, ORANGE, `${sample.label} bar-clutch`);
+    }
+
+    await evaluate("document.getElementById('layout-open').click();" +
+        "[...document.querySelectorAll('#widget-settings .widget-setting')].find(row => row.querySelector('strong').textContent === '운전 입력').querySelectorAll('button')[1].click();" +
+        "document.getElementById('layout-close').click();");
+    await wait(() => evaluate("!DashboardLayout.options('controls').visible"), '운전 입력 widget was not removed');
+
+    await evaluate(`(() => {
+        const f = structuredClone(testFrame);
+        f.truck.damage = { engine: -0.2, transmission: 0, chassis: 0, cabin: 0, wheelsAvg: 0 };
+        f.trailers = [];
+        f.controls.game = { steering: 2.0, throttle: -0.1, brake: 1.5, clutch: 0.5 };
+        updateUI(f);
+    })()`);
+    await assertBarRendered('dmg-engine', 0, ORANGE, 'dmg-engine@negative');
+    await assertBarRendered('dmg-trl-chassis', 0, ORANGE, 'dmg-trl-chassis@detached');
+    await assertSteeringRendered(50, 50, 'bar-steering@overflow-right');
+    await assertBarRendered('bar-throttle', 0, GREEN, 'bar-throttle@negative');
+    await assertBarRendered('bar-brake', 100, RED, 'bar-brake@overflow');
+    await assertBarRendered('bar-clutch', 50, ORANGE, 'bar-clutch@50%');
+
+    await evaluate(`(() => {
+        const f = structuredClone(testFrame);
+        f.controls.game = { steering: -2.0, throttle: 0.5, brake: 0, clutch: 0 };
+        updateUI(f);
+    })()`);
+    await assertSteeringRendered(0, 50, 'bar-steering@overflow-left');
+
     await evaluate('updateUI(testFrame)');
+    await delay(150);
 
     await evaluate("document.getElementById('layout-open').click();" +
         "[...document.querySelectorAll('.widget-setting')].find(row => row.querySelector('strong').textContent === '속도계').querySelector('button').click();" +

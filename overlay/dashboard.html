@@ -236,6 +236,7 @@
         }
 
         .gauge-outer {
+            width: 100%;
             background: var(--gauge-bg);
             border-radius: 5px;
             overflow: hidden;
@@ -243,8 +244,14 @@
         }
 
         .gauge-inner {
+            width: 0%;
+            height: 100%;
             background: var(--accent-green);
             transition: width 0.1s linear;
+        }
+
+        .gauge-inner.adblue {
+            background: var(--accent-blue);
         }
 
         .gauge-inner.warning {
@@ -574,7 +581,7 @@
                             <div class="gauge-item">
                                 <div class="gauge-meta"><span>요소수</span><span id="adblue-text">0L</span></div>
                                 <div class="gauge-outer">
-                                    <div id="adblue-bar" class="gauge-inner" style="background: var(--accent-blue);"></div>
+                                    <div id="adblue-bar" class="gauge-inner adblue"></div>
                                 </div>
                             </div>
                             <div class="gauge-meta">
@@ -1022,6 +1029,7 @@
     <script src="/navigation.js"></script>
     <script>
         // --- 헬퍼 함수 ---
+        function clampPercent(value) { return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0; }
         function formatTime(m) { if (m < 0) return "초과 " + Math.abs(m) + "분"; const h = Math.floor(m / 60); return h > 0 ? `${h}시간 ${m % 60}분` : `${m}분`; }
         function formatSec(s) { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h > 0 ? `${h}시간 ${m}분` : `${m}분`; }
 
@@ -1107,7 +1115,7 @@
             if (data.controls && data.controls.game) {
                 const c = data.controls.game;
 
-                const steer = c.steering; // -1 to 1
+                const steer = Number.isFinite(c.steering) ? Math.max(-1, Math.min(1, c.steering)) : 0; // -1 to 1
                 const steerBar = document.getElementById("bar-steering");
                 if (steer < 0) {
                     steerBar.style.left = `${50 + (steer * 50)}%`;
@@ -1117,9 +1125,9 @@
                     steerBar.style.width = `${steer * 50}%`;
                 }
 
-                document.getElementById("bar-throttle").style.width = `${c.throttle * 100}%`;
-                document.getElementById("bar-brake").style.width = `${c.brake * 100}%`;
-                document.getElementById("bar-clutch").style.width = `${c.clutch * 100}%`;
+                document.getElementById("bar-throttle").style.width = `${clampPercent(c.throttle * 100)}%`;
+                document.getElementById("bar-brake").style.width = `${clampPercent(c.brake * 100)}%`;
+                document.getElementById("bar-clutch").style.width = `${clampPercent(c.clutch * 100)}%`;
             }
 
             // 3. Nav
@@ -1146,21 +1154,24 @@
 
             // 5. Fuel
             const fuelBar = document.getElementById("fuel-bar");
-            if(fuelBar) {
+            if (fuelBar) {
+                const fuelPct = t.fuel.capacity > 0 ? clampPercent((t.fuel.amount / t.fuel.capacity) * 100) : 0;
                 document.getElementById("fuel-text").textContent = t.fuel.capacity > 0 ? `${Math.round(t.fuel.amount)}L (${Math.round(t.fuel.range)}km)` : '—';
-                fuelBar.style.width = `${t.fuel.capacity > 0 ? Math.min((t.fuel.amount / t.fuel.capacity) * 100, 100) : 0}%`;
+                fuelBar.style.width = `${fuelPct}%`;
                 fuelBar.className = t.fuel.warning ? "gauge-inner warning" : "gauge-inner";
+                const adblueBar = document.getElementById("adblue-bar");
+                const adbluePct = t.adblue.capacity > 0 ? clampPercent((t.adblue.amount / t.adblue.capacity) * 100) : 0;
                 document.getElementById("adblue-text").textContent = t.adblue.capacity > 0 ? `${Math.round(t.adblue.amount)}L` : '—';
-                document.getElementById("adblue-bar").style.width = `${t.adblue.capacity > 0 ? Math.min((t.adblue.amount / t.adblue.capacity) * 100, 100) : 0}%`;
-                document.getElementById("adblue-bar").className = t.adblue.warning ? "gauge-inner warning" : "gauge-inner";
+                adblueBar.style.width = `${adbluePct}%`;
+                adblueBar.className = t.adblue.warning ? "gauge-inner adblue warning" : "gauge-inner adblue";
                 document.getElementById("truck-odometer").textContent = t.odometer.toFixed(1) + " km";
             }
 
             // 6. Damage
             const setDmg = (id, val) => {
-                const pct = (val * 100);
+                const pct = clampPercent(val * 100);
                 document.getElementById(id + "-txt").textContent = pct.toFixed(1) + "%";
-                document.getElementById(id).style.width = `${Math.min(pct, 100)}%`;
+                document.getElementById(id).style.width = `${pct}%`;
                 document.getElementById(id).style.background = pct > 10 ? "var(--accent-red)" : "var(--accent-orange)";
             };
             setDmg("dmg-engine", t.damage.engine);
