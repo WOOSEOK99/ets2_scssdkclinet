@@ -470,6 +470,8 @@
                 lateralErrorM: proj.lateralErrorM,
                 alongDistanceM: interp.alongScaledM,
                 alongWorldM: proj.alongWorldM,
+                segmentIndex: proj.segIndex,
+                roadClass: proj.flag ? null : poly[proj.segIndex + 1][6],
                 remainingM: interp.remainingM,
                 remainingSec: interp.remainingSec,
                 remainingRealSec: interp.remainingRealSec,

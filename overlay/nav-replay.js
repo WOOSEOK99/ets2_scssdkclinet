@@ -144,12 +144,15 @@
             job: {
                 onJob: Boolean(r.onJob),
                 specialJob: false,
-                cargoLoaded: Boolean(r.onJob),
+                cargoLoaded: typeof r.cargoLoaded === 'boolean' ? r.cargoLoaded : null,
                 market: '',
                 income: 0,
                 plannedDistanceKm: 0,
                 cargo: { name: '', id: '', massKg: 0, unitCount: 0, damage: 0 },
-                source: { city: '', cityId: '', company: '', companyId: '' },
+                source: {
+                    city: r.jobSourceCity || '', cityId: r.jobSourceCityId || '',
+                    company: r.jobSourceCompany || '', companyId: r.jobSourceCompanyId || ''
+                },
                 destination: {
                     city: r.jobDestCity || '',
                     cityId: r.jobDestCityId || '',

@@ -288,6 +288,12 @@ const NavReplay = require('../overlay/nav-replay.js');
     });
     assert.equal(frankfurt.matchType, 'exact');
     assert.equal(frankfurt.target.id, 'sanbuild_cem');
+    const job = { onJob: true, cargoLoaded: false, source: { city: 'Hamburg', companyId: 'dfh' },
+        destination: { city: 'Frankfurt am Main', companyId: 'sanbuild_cem' } };
+    assert.equal(NavPoi.matchCargoDestination(idx, job).target.id, 'dfh');
+    assert.equal(NavPoi.matchCargoDestination(idx, { ...job, cargoLoaded: true }).target.id, 'sanbuild_cem');
+    assert.equal(NavPoi.matchCargoDestination(idx, { ...job, source: {} }), null);
+    assert.equal(NavPoi.matchCargoDestination(idx, { ...job, source: { city: 'Hamburg', companyId: 'unknown', company: 'Deutsche Frachthäfen' } }).matchType, 'city');
     assert.equal(NavPoi.resolveDestinationCity(idx, 'muenchen', '')?.id, 'München');
     assert.equal(NavPoi.resolveDestinationCity(idx, 'nuernberg', '')?.id, 'Nürnberg');
     assert.equal(NavPoi.resolveDestinationCity(idx, 'koeln', '')?.id, 'Köln');
@@ -361,6 +367,10 @@ const NavReplay = require('../overlay/nav-replay.js');
     assert.equal(nf.truck.brake.parkingBrake, true);
     assert.equal(nf.job.destination.cityId, 'hamburg');
     assert.equal(nf.job.destination.companyId, 'dfh');
+    assert.equal(nf.job.cargoLoaded, null);
+    const pickup = NavReplay.buildTelemetryFrame({ ...parsedNew.driveFrames[0], cargoLoaded: false, jobSourceCity: 'Berlin' });
+    assert.equal(pickup.job.cargoLoaded, false);
+    assert.equal(pickup.job.source.city, 'Berlin');
 }
 
 console.log('PASS: nav-unit.cjs (projection, POI, cargo matching, scaled guidance, suppression/cooldown/hysteresis, lane validation, replay).');

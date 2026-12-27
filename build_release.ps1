@@ -166,7 +166,7 @@ function Assert-X64Dll([string]$path) {
 
 function Get-CoreOverlayAssets([bool]$includeBuiltinMaps = $true) {
     $assets = @('dashboard.html', 'layout.css', 'layout.js', 'metrics.js', 'navigation.js',
-        'nav-poi.js', 'nav-guidance.js', 'nav-replay.js', 'journal.js',
+        'nav-poi.js', 'nav-guidance.js', 'nav-replay.js', 'nav-maps.js', 'journal.js',
         'connect.html', 'connect.js', 'vendor/qrcode.min.js', 'vendor/qrcode.LICENSE.txt',
         'map/img/player_proportions.png', 'map/maps/ets2/js/ol.js', 'map/maps/ets2/config.json')
     if (Test-Path -LiteralPath (Join-Path $overlaySource 'map/maps/ats/config.json') -PathType Leaf) {

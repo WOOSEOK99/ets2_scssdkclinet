@@ -1071,7 +1071,8 @@ namespace SCSSdkClient.Demo {
                         flagCode,
                         Math.Round(startScaledDist, 0),
                         Math.Round(startScaledTime, 1),
-                        Math.Round(startRealTime, 1)
+                        Math.Round(startRealTime, 1),
+                        step.Edge.RoadClass
                     });
                 }
 
@@ -1087,7 +1088,8 @@ namespace SCSSdkClient.Demo {
                         flagCode,
                         Math.Round(startScaledDist + step.Edge.ScaledDistM * r, 0),
                         Math.Round(startScaledTime + step.Edge.ScaledTimeSec * r, 1),
-                        Math.Round(startRealTime + step.Edge.RealTimeSec * r, 1)
+                        Math.Round(startRealTime + step.Edge.RealTimeSec * r, 1),
+                        step.Edge.RoadClass
                     });
                 }
             }

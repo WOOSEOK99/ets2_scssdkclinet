@@ -689,18 +689,14 @@
         <div class="col">
             <!-- 5. 내비게이션 -->
             <div class="panel" id="panel-nav">
-                <div class="panel-title">내비게이션 <span id="map-version"></span></div>
+                <div class="panel-title">전체 경로 지도 <span id="map-version"></span></div>
                 <div class="map-actions">
                     <button id="map-track-btn" class="btn-settings" type="button" aria-pressed="true">차량 따라가기</button>
+                    <button id="map-fit-btn" class="btn-settings" type="button">전체 경로</button>
                     <button id="map-zoom-in" class="btn-settings" type="button" aria-label="지도 확대">+</button>
                     <button id="map-zoom-out" class="btn-settings" type="button" aria-label="지도 축소">−</button>
                     <button id="map-clear-trail" class="btn-settings" type="button">궤적 초기화</button>
                     <button id="nav-drawer-toggle" class="btn-settings" type="button" aria-expanded="false">목적지 검색</button>
-                    <select id="nav-route-mode" class="btn-settings" aria-label="경로 옵션">
-                        <option value="highway">고속도로 우선</option>
-                        <option value="shortest">최단거리</option>
-                    </select>
-                    <button id="nav-guide-toggle" class="btn-settings" type="button" disabled>안내 대기</button>
                 </div>
                 <div id="nav-status-bar" class="nav-status-bar">
                     <span id="nav-dest-badge" class="nav-dest-badge">대기</span>
@@ -714,6 +710,14 @@
                     <span id="nav-turn-dist" class="nav-turn-dist">—</span>
                 </div>
                 <div id="nav-drawer" class="nav-drawer" hidden>
+                    <div class="map-actions">
+                        <button id="nav-drawer-close" class="btn-settings" type="button">닫기</button>
+                        <select id="nav-route-mode" class="btn-settings" aria-label="경로 옵션">
+                            <option value="highway">고속도로 우선</option>
+                            <option value="shortest">최단거리</option>
+                        </select>
+                        <button id="nav-guide-toggle" class="btn-settings" type="button" disabled>안내 대기</button>
+                    </div>
                     <div id="nav-cargo-card" class="nav-cargo-card" hidden>
                         <div class="nav-cargo-row">
                             <span id="nav-cargo-label">화물 목적지</span>
@@ -770,6 +774,28 @@
                                 style="font-weight: bold; color: #c084fc;">—</span></div>
                     </div>
                 </div>
+            </div>
+
+            <div class="panel" id="panel-nav-drive">
+                <div class="panel-title">주행 안내 지도</div>
+                <div class="map-actions">
+                    <button id="drive-track-btn" class="btn-settings" type="button" aria-pressed="true">차량 따라가기</button>
+                    <button id="drive-zoom-in" class="btn-settings" type="button" aria-label="지도 확대">+</button>
+                    <button id="drive-zoom-out" class="btn-settings" type="button" aria-label="지도 축소">−</button>
+                    <button id="drive-search" class="btn-settings" type="button" aria-expanded="false">목적지 검색</button>
+                </div>
+                <div class="nav-status-bar">
+                    <span id="drive-destination" class="nav-dest-summary"></span>
+                    <button id="drive-cargo-return" class="btn-settings nav-cargo-return" type="button" hidden>화물 목적지 복귀</button>
+                </div>
+                <div id="drive-map">
+                    <div class="drive-turn" id="drive-turn" hidden><span></span><span></span><span></span></div>
+                    <div class="drive-speeds">
+                        <span id="drive-speed"></span>
+                        <span id="drive-limit"></span>
+                    </div>
+                </div>
+                <div id="drive-eta"></div>
             </div>
 
             <!-- 6. 운송 작업 -->
@@ -1031,6 +1057,7 @@
     <script src="/nav-poi.js"></script>
     <script src="/nav-guidance.js"></script>
     <script src="/nav-replay.js"></script>
+    <script src="/nav-maps.js"></script>
     <script src="/navigation.js"></script>
     <script>
         // --- 헬퍼 함수 ---

@@ -241,6 +241,7 @@ try {
     Assert ($rShort.mapScale -eq 19 -and $rShort.scaleLabel -eq '1:19' -and $null -ne $rShort.computeMs) 'ETS2 1:19 scale metadata & computeMs'
     Assert ($rHw.ok -and $rHw.worldDistanceM -eq 2400 -and $rHw.totalDistanceM -eq 45600) 'highway prefers faster motorway (world 2400m, scaled 45600m)'
     Assert ($rHw.polyline[0].Count -ge 6) 'polyline carries cumulative scaled distance and time'
+    Assert ($rHw.polyline[1][6] -eq 2 -and $rShort.polyline[1][6] -eq 0) 'polyline road class follows incoming segment'
     # One-way check (reverse 2 -> 0 must be unreachable)
     $ptsRev = [Collections.Generic.List[ValueTuple[double, double]]]::new()
     $ptsRev.Add([ValueTuple[double, double]]::new(2000, 0))
@@ -397,6 +398,7 @@ try {
         $sessionLines = @($sessionText -split "`r?`n" | Where-Object { $_.Trim().Length -gt 0 })
         Assert ($sessionLines.Count -eq 6) "expected 6 JSONL lines (2 drive + route + telemetry + error + cargo_match), got $($sessionLines.Count)"
         Assert ($sessionText.Contains('"cargo_match"') -and $sessionText.Contains('"parkingBrake"') -and $sessionText.Contains('"jobDestCityId"')) 'new diagnostic fields present'
+        Assert ($sessionText.Contains('"cargoLoaded"') -and $sessionText.Contains('"jobSourceCompanyId"')) 'pickup diagnostic fields present'
 
         # Test retention: old closed file (>14 days) and byte limit
         $oldDir = Join-Path $logsRoot '2020-01-01'

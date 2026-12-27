@@ -27,6 +27,170 @@ async function wait(test, message) {
     throw Error(message);
 }
 
+async function checkMapWidgets(evaluate, call) {
+    await evaluate(`(() => {
+        const $ = id => document.getElementById(id);
+        const profile = $('layout-profile');
+        profile.value = '2';
+        profile.dispatchEvent(new Event('change'));
+        window.liveFetch = window.fetch;
+        window.fetch = dualFixture.fetch;
+        dualFixture.routeCalls.length = 0;
+        DashboardNavigation.select('ETS2');
+        const frame = dualFixture.makeFrame(100, 0, 0.75, 60);
+        frame.job.onJob = true;
+        frame.job.cargoLoaded = false;
+        frame.job.source = { city: 'Berlin', cityId: 'berlin' };
+        frame.job.destination = { city: 'Hamburg', cityId: 'hamburg' };
+        window.mapFrame = frame;
+        updateUI(frame);
+    })()`);
+    await wait(() => evaluate("DashboardNavigation.getState().guidanceActive && !!DashboardNavigation.getState().driving?.pixel"), 'Dual map pickup guidance failed');
+    const pickup = await evaluate(`(() => {
+        const state = DashboardNavigation.getState();
+        return { name: state.destination.label, zoom: state.zoom, heading: state.rotation,
+            drive: state.driving, calls: dualFixture.routeCalls.length,
+            turn: document.getElementById('drive-turn').textContent,
+            overflow: ['panel-nav', 'panel-nav-drive'].map(id => {
+                const panel = document.getElementById(id);
+                return panel.scrollHeight - panel.clientHeight;
+            }) };
+    })()`);
+    assert.match(pickup.name, /Berlin/);
+    assert.equal(pickup.calls, 1);
+    assert.equal(pickup.heading, 0);
+    assert.ok(Math.abs(pickup.drive.rotation - 1.5 * Math.PI) < 0.001);
+    assert.ok(Math.abs(pickup.drive.pixel[1] / pickup.drive.size[1] - 0.74) < 0.02);
+    assert.match(pickup.turn, /우회전/);
+    assert.ok(pickup.overflow.every(value => value <= 1), JSON.stringify(pickup.overflow));
+    await evaluate("mapFrame.truck.position.x = 940; updateUI(mapFrame)");
+    assert.equal(await evaluate("DashboardNavigation.getState().driving.zoom"), pickup.drive.zoom + 2);
+    await evaluate("mapFrame.truck.position.x = 100; updateUI(mapFrame)");
+    await evaluate("document.getElementById('drive-zoom-in').click()");
+    assert.equal(await evaluate("DashboardNavigation.getState().zoom"), pickup.zoom);
+    await evaluate("mapFrame.job.cargoLoaded = true; updateUI(mapFrame)");
+    await wait(() => evaluate("DashboardNavigation.getState().guidanceActive && DashboardNavigation.getState().destination.label.includes('Hamburg')"), 'Delivery guidance failed');
+    assert.equal(await evaluate("dualFixture.routeCalls.length"), 2);
+    assert.equal(await evaluate("DashboardNavigation.getState().driving.zoom"), pickup.drive.zoom + 1);
+    await evaluate("mapFrame.job.destination = {city:'Hamburg',company:'Missing depot'}; updateUI(mapFrame)");
+    assert.equal(await evaluate("DashboardNavigation.getState().destination"), null);
+    assert.equal(await evaluate("dualFixture.routeCalls.length"), 2);
+    await evaluate(`(() => {
+        mapFrame.job.destination = { city: 'Berlin' };
+        updateUI(mapFrame);
+        document.getElementById('layout-open').click();
+        document.getElementById('settings-tab-widgets').click();
+        window.widgetSetting = id => document.querySelector('[data-widget-id="' + id + '"]');
+        widgetSetting('nav').querySelector('input[type=checkbox]').click();
+    })()`);
+    await wait(() => evaluate("DashboardNavigation.getState().guidanceActive && !!DashboardNavigation.getState().driving"), 'Driving map alone failed');
+    assert.equal(await evaluate("document.querySelectorAll('#ets2map .ol-viewport').length"), 0);
+    await evaluate(`(() => {
+        const $ = id => document.getElementById(id);
+        $('layout-close').click();
+        $('drive-search').click();
+        const input = $('nav-search-input');
+        input.value = 'hamburg';
+        input.dispatchEvent(new Event('input'));
+        $('nav-search-results').querySelector('button').click();
+        $('nav-click-wp').click();
+        $('nav-search-results').querySelector('button').click();
+        $('nav-click-dest').click();
+    })()`);
+    await wait(() => evaluate("DashboardNavigation.getState().guidanceActive && DashboardNavigation.getState().destination.source === 'manual'"), 'Manual waypoint route failed');
+    assert.match(await evaluate("dualFixture.routeCalls.at(-1)"), /&wp=/);
+    await evaluate(`(() => {
+        const $ = id => document.getElementById(id);
+        $('layout-open').click();
+        $('settings-tab-widgets').click();
+        widgetSetting('nav').querySelector('input[type=checkbox]').click();
+        widgetSetting('nav-drive').querySelector('.widget-design-toggle').click();
+        const panel = widgetSetting('nav-drive');
+        const width = panel.querySelector('[aria-label="경로선 굵기"]');
+        width.value = '9';
+        width.dispatchEvent(new Event('input'));
+        panel.querySelector('.widget-design-sub input[type=checkbox]').click();
+        $('layout-close').click();
+    })()`);
+    assert.equal(await evaluate("DashboardLayout.options('nav-drive').routeWidth"), 9);
+    assert.equal(await evaluate("DashboardNavigation.getState().driving.rotation"), 0);
+    assert.equal(await evaluate("DashboardLayout.options('nav').routeWidth"), 5);
+    const original = await evaluate("DashboardNavigation.getState().driving.size");
+    await evaluate("document.getElementById('layout-open').click(); document.getElementById('layout-edit').click(); document.querySelector('#panel-nav-drive .widget-resize').focus()");
+    for (const key of ['ArrowRight', 'ArrowDown']) {
+        await call('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: key === 'ArrowRight' ? 39 : 40 });
+        await call('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: key === 'ArrowRight' ? 39 : 40 });
+    }
+    await evaluate("document.getElementById('layout-drive').click()");
+    await wait(() => evaluate("DashboardNavigation.getState().driving.size[0] > " + original[0]), 'Driving widget width failed');
+    assert.ok(await evaluate("DashboardNavigation.getState().driving.size[1] > " + original[1]));
+    assert.equal(await evaluate("DashboardLayout.options('nav-drive').mapZoom"), 1);
+    assert.equal(await evaluate("DashboardLayout.options('nav').mapZoom"), 0);
+    await call('Performance.enable');
+    const measure = async label => {
+        await call('HeapProfiler.collectGarbage');
+        const heap = await call('Runtime.getHeapUsage');
+        const metrics = await call('Performance.getMetrics');
+        const duration = metrics.metrics.find(m => m.name === 'TaskDuration').value;
+        const start = Date.now();
+        await evaluate(`(async () => {
+            for (let i = 0; i < 60; i++) {
+                mapFrame.truck.position.x = 100 + i;
+                updateUI(mapFrame);
+                await new Promise(requestAnimationFrame);
+            }
+        })()`);
+        const after = await call('Performance.getMetrics');
+        const task = after.metrics.find(m => m.name === 'TaskDuration').value - duration;
+        console.log(label, '60 frames', Date.now() - start, 'ms, main thread', Math.round(task * 1000),
+            'ms, JS heap', Math.round(heap.usedSize / 1024), 'KiB');
+    };
+    await measure('Dual maps');
+    const calls = await evaluate("dualFixture.routeCalls.length");
+    const collect = async () => {
+        await delay(300);
+        await call('HeapProfiler.collectGarbage');
+        const { usedSize } = await call('Runtime.getHeapUsage');
+        const { nodes } = await call('Memory.getDOMCounters');
+        return { nodes, KiB: Math.round(usedSize / 1024) };
+    };
+    await evaluate(`(() => {
+        document.getElementById('layout-open').click();
+        document.getElementById('settings-tab-widgets').click();
+        const profile = document.getElementById('layout-profile');
+        for (const value of ['0', '2']) {
+            profile.value = value;
+            profile.dispatchEvent(new Event('change'));
+        }
+        if (DashboardLayout.options('nav-drive').routeWidth !== 9) throw Error('Map settings did not restore');
+        window.removeMap = () => widgetSetting('nav-drive').querySelector('.widget-setting button:last-of-type').click();
+        removeMap();
+    })()`);
+    const before = await collect();
+    await evaluate(`(() => {
+        for (let i = 0; i < 10; i++) {
+            widgetSetting('nav-drive').querySelector('button').click();
+            removeMap();
+        }
+    })()`);
+    const after = await collect();
+    console.log('Widget lifecycle, 10 cycles', before, after);
+    await evaluate("document.getElementById('layout-close').click()");
+    assert.equal(await evaluate("document.querySelectorAll('.ol-viewport').length"), 1);
+    assert.equal(await evaluate("DashboardNavigation.getState().driving"), null);
+    await measure('Overview only');
+    assert.equal(await evaluate("dualFixture.routeCalls.length"), calls);
+    assert.equal(await evaluate("DashboardNavigation.getState().guidanceActive"), true);
+    await evaluate(`(() => {
+        const profile = document.getElementById('layout-profile');
+        profile.value = '0';
+        profile.dispatchEvent(new Event('change'));
+        window.fetch = liveFetch;
+        DashboardNavigation.clearRoute();
+    })()`);
+    console.log('PASS: map widgets, independent settings, pickup/delivery, missing company, manual waypoints, visibility and repeated removal.');
+}
+
 async function test() {
     let port;
     await wait(async () => {
@@ -487,7 +651,7 @@ async function test() {
                     mapScale: 19, scaleLabel: '1:19', mode: 'highway', game: 'ETS2',
                     totalDistanceM: 38000, worldDistanceM: 2000, totalTimeSec: 1900, realTimeSec: 100,
                     computeMs: 2.5, ferryCount: 0, trainCount: 0, legs: [{ index: 0, distanceM: 38000, timeSec: 1900 }],
-                    polyline: [[0, 0, 0, 0, 0, 0], [1000, 0, 0, 19000, 950, 50], [2000, 0, 0, 38000, 1900, 100]],
+                    polyline: [[0, 0, 0, 0, 0, 0, 2], [1000, 0, 0, 19000, 950, 50, 2], [2000, 0, 0, 38000, 1900, 100, 1]],
                     maneuvers: [
                         { type: 'right', label: '우회전', angleDeg: 90, x: 1000, z: 0, atDistanceM: 19000, atWorldDistanceM: 1000, branchCount: 3, junctionType: 'prefab' },
                         { type: 'arrive', label: '목적지 도착', x: 2000, z: 0, atDistanceM: 38000, atWorldDistanceM: 2000, branchCount: 0, junctionType: 'arrive' }
@@ -538,6 +702,7 @@ async function test() {
                     const manualDestBefore = DashboardNavigation.getState().destination?.label;
                     const cargoFrame = makeFrame(100, 0, 0.75, 60);
                     cargoFrame.job.onJob = true;
+                    cargoFrame.job.cargoLoaded = true;
                     cargoFrame.job.destination = { city: 'Berlin', cityId: 'berlin', company: '', companyId: '' };
                     updateUI(cargoFrame);
                     const manualPreserved = DashboardNavigation.getState().destination?.source === 'manual' && DashboardNavigation.getState().destination?.label === manualDestBefore;
@@ -569,6 +734,7 @@ async function test() {
                     const countAfterRec = routeCalls.length;
                     // Test cargo return -> cargo end auto cleanup
                     const fJob = makeFrame(520, 0, 0.75, 60);
+                    fJob.job.cargoLoaded = true;
                     fJob.job.onJob = true; fJob.job.destination = { city: 'Berlin', cityId: 'berlin', company: '', companyId: '' };
                     updateUI(fJob);
                     document.getElementById('nav-cargo-return').click();
@@ -579,6 +745,7 @@ async function test() {
                     updateUI(fEnd);
                     const cargoClearedAfterEnd = !DashboardNavigation.getState().destination && !DashboardNavigation.getState().activeRoute;
                     DashboardNavigation.clearRoute(true);
+                    window.dualFixture = { makeFrame, routeCalls, synthRoute, fetch: window.fetch };
                     return { autoStarted, pausedLabel, resumedLabel, manualPreserved, returnBtnVisible, cargoActiveAfterReturn, cargoClearedAfterEnd, selfAt100, selfAt500, gpsAt100, bannerText, laneHidden, rerouteCount: rerouteCalls.length, rerouteAfterCooldownCheck: rerouteCallsAfterCooldownCheck.length, preserved, extraCallsOnReconnect: countAfterRec - countBeforeDisc, totalRouteCalls: routeCalls.length };
                 } finally {
                     window.fetch = origFetch;
@@ -606,6 +773,7 @@ async function test() {
             assert.equal(driveWithGraph.preserved, true);
             assert.equal(driveWithGraph.extraCallsOnReconnect, 0);
         }
+        await checkMapWidgets(evaluate, call);
         // Verify stubbed missing-map guidance UI when neither generated nor builtin maps are available
         const nomapStubOk = await evaluate(`(async () => {
             const origFetch = window.fetch.bind(window);

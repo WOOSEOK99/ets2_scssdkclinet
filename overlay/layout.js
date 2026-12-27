@@ -11,19 +11,19 @@
     };
     const desktopProfiles = {
         instruments: { cluster: [0, 0, 8, 7], fuel: [8, 0, 4, 4], controls: [8, 4, 4, 3], warnings: [0, 7, 12, 3] },
-        navigation: { nav: [0, 0, 9, 10], speed: [9, 0, 3, 2], limit: [9, 2, 3, 2], 'nav-turn': [9, 4, 3, 2], 'nav-eta': [9, 6, 3, 2], 'nav-route': [9, 8, 3, 2] }
+        navigation: { nav: [0, 0, 5, 10], 'nav-drive': [5, 0, 4, 10], speed: [9, 0, 3, 2], limit: [9, 2, 3, 2], 'nav-turn': [9, 4, 3, 2], 'nav-eta': [9, 6, 3, 2], 'nav-route': [9, 8, 3, 2] }
     };
     const legacy = [
         ['cluster', '주행 클러스터', [0, 0, 5, 6], 4, 5],
         ['damage', '파손도 및 운전 입력', [0, 6, 5, 4], 3, 4],
-        ['nav', '지도', [5, 0, 4, 7], 3, 5],
+        ['nav', '전체 경로 지도', [5, 0, 4, 7], 3, 5],
         ['job', '운송 작업', [5, 7, 4, 3], 3, 3],
         ['lights', '자동차 조명', [9, 0, 3, 6], 3, 4],
         ['warnings', '시스템 경고', [9, 6, 3, 4], 3, 3]
     ];
     const WIDGET_CATEGORIES = [
         { key: 'driving', label: '주행 정보', ids: ['cluster', 'speed', 'rpm', 'gear', 'cruise', 'controls', 'retarder', 'clock'] },
-        { key: 'navigation', label: '내비게이션', ids: ['nav', 'limit', 'remaining', 'eta', 'nav-turn', 'nav-eta', 'nav-route'] },
+        { key: 'navigation', label: '내비게이션', ids: ['nav', 'nav-drive', 'limit', 'remaining', 'eta', 'nav-turn', 'nav-eta', 'nav-route'] },
         { key: 'job', label: '운송 정보', ids: ['job', 'cargo', 'deadline', 'trailer-count', 'trailers', 'journal'] },
         { key: 'vehicle', label: '차량 상태', ids: ['damage', 'fuel', 'adblue', 'power', 'coolant', 'oil', 'battery', 'brakes', 'axles', 'truck'] },
         { key: 'alerts', label: '조명 및 경고', ids: ['lights', 'warnings', 'smart'] },
@@ -56,6 +56,13 @@
         return widget?.large ? FONT_LIMITS.value.largeDef : FONT_LIMITS.value.def;
     }
 
+    const mapLimits = {
+        mapZoom: { min: -5, max: 2, def: 0 },
+        routeWidth: { min: 2, max: 12, def: 5 },
+        markerSize: { min: 18, max: 64, def: 36 },
+        guideSize: { min: 10, max: 28, def: 14 }
+    };
+
     function defaultDesign(id, widget) {
         const base = {
             color: '',
@@ -65,6 +72,14 @@
             labelSize: FONT_LIMITS.label.def,
             valueSize: defaultValueSize(widget)
         };
+        if (widget.map) {
+            Object.assign(base, {
+                heading: id === 'nav-drive', autoZoom: true, trail: true,
+                mapZoom: 0, routeColor: id === 'nav' ? '#a855f7' : '#38bdf8',
+                routeWidth: 5, markerSize: 36, guideSize: 14,
+                cities: true, facilities: true, showSpeed: true, showLimit: true
+            });
+        }
         if (id === 'nav') {
             base.navGpsVisible = true;
             base.navGpsMode = 'auto';
@@ -133,6 +148,16 @@
             labelSize: int(raw.labelSize, FONT_LIMITS.label.min, FONT_LIMITS.label.max, FONT_LIMITS.label.def),
             valueSize: int(raw.valueSize, FONT_LIMITS.value.min, FONT_LIMITS.value.max, defaultValueSize(widget))
         };
+        if (widget.map) {
+            const defaults = defaultDesign(raw.id, widget);
+            for (const key of ['heading', 'autoZoom', 'cities', 'facilities', 'showSpeed', 'showLimit']) {
+                item[key] = typeof raw[key] === 'boolean' ? raw[key] : defaults[key];
+            }
+            for (const [key, limits] of Object.entries(mapLimits)) {
+                item[key] = int(raw[key], limits.min, limits.max, limits.def);
+            }
+            item.routeColor = /^#[\da-f]{6}$/i.test(raw.routeColor) ? raw.routeColor : defaults.routeColor;
+        }
         if (raw.id === 'nav') {
             item.navGpsVisible = raw.navGpsVisible !== false;
             item.navGpsMode = raw.navGpsMode === 'custom' ? 'custom' : 'auto';
@@ -161,12 +186,12 @@
 
     function defaultLayout(kind, columns) {
         const ids = kind === 'instruments' ? ['cluster', 'fuel', 'controls', 'warnings']
-            : kind === 'navigation' ? ['nav', 'speed', 'limit', 'nav-turn', 'nav-eta', 'nav-route'] : legacy.map(([id]) => id);
+            : kind === 'navigation' ? ['nav', 'nav-drive', 'speed', 'limit', 'nav-turn', 'nav-eta', 'nav-route'] : legacy.map(([id]) => id);
         let y = 0;
         return ids.map(id => {
             const original = legacy.find(([key]) => key === id);
             const desktop = kind === 'default' ? original?.[2] : desktopProfiles[kind][id];
-            const [x, row, w, h] = columns === 12 ? desktop : [0, y, columns, original ? original[2][3] : 2];
+            const [x, row, w, h] = columns === 12 ? desktop : [0, y, columns, original ? original[2][3] : id === 'nav-drive' ? 7 : 2];
             const item = bounds({ id, x, y: row, w, h }, widgets.get(id), columns);
             y += item.h;
             return item;
@@ -521,7 +546,7 @@
         return { wrap, input };
     }
 
-    function rangeControl(label, value, limits, onInput) {
+    function rangeControl(label, value, limits, onInput, unit = 'px') {
         const row = element('div', '', 'widget-design-row');
         const caption = element('span', label);
         const input = element('input');
@@ -531,14 +556,38 @@
         input.step = '1';
         input.value = String(value);
         input.setAttribute('aria-label', label);
-        const out = element('output', value + 'px');
+        const out = element('output', value + unit);
         input.addEventListener('input', () => {
             const next = Number(input.value);
-            out.textContent = next + 'px';
+            out.textContent = next + unit;
             onInput(next);
         });
         row.append(caption, input, out);
         return { row, input, out };
+    }
+
+    function mapDesignControls(id, initial) {
+        const sub = element('div', '', 'widget-design-sub');
+        const flags = element('div', '', 'widget-design-modes');
+        const toggle = (label, key) => toggleControl(label, initial[key], value => changeWidget(id, { [key]: value }));
+        flags.append(toggle('주행 방향 위쪽', 'heading'), toggle(id === 'nav' ? '전체 경로 자동 맞춤' : '자동 줌', 'autoZoom'),
+            toggle('도시명', 'cities'), toggle('시설·회사 POI', 'facilities'));
+        if (id === 'nav') flags.append(toggle('주행 궤적', 'trail'));
+        else flags.append(toggle('현재 속도', 'showSpeed'), toggle('제한속도', 'showLimit'));
+        const color = element('input');
+        color.type = 'color';
+        color.value = initial.routeColor;
+        color.addEventListener('input', () => changeWidget(id, { routeColor: color.value }));
+        const label = element('label', '경로선 색상 ');
+        label.append(color);
+        sub.append(flags, label);
+        for (const [key, caption] of [['mapZoom', '지도 확대 단계'], ['routeWidth', '경로선 굵기'],
+            ['markerSize', '차량 마커 크기'], ['guideSize', '안내 글자 크기']]) {
+            const control = rangeControl(caption, initial[key], mapLimits[key],
+                value => changeWidget(id, { [key]: value }), key === 'mapZoom' ? '' : 'px');
+            sub.append(control.row);
+        }
+        return sub;
     }
 
     function buildDesignPanel(id, widget) {
@@ -570,6 +619,7 @@
         const labelCtrl = rangeControl('항목명 글자 크기', initial.labelSize, FONT_LIMITS.label, val => applyFontSlider('labelSize', val));
         const valueCtrl = rangeControl('수치 글자 크기', initial.valueSize, FONT_LIMITS.value, val => applyFontSlider('valueSize', val));
 
+        if (widget.map) panel.append(mapDesignControls(id, initial));
         panel.append(modes, titleCtrl.row, labelCtrl.row, valueCtrl.row);
 
         let gpsControls = null;
@@ -741,10 +791,6 @@
                         }));
                     if (widget.large) row.append(toggleControl('큰 글씨', item.large, large => changeWidget(id, { large })));
                     if (id === 'speed' || id === 'limit') row.append(toggleControl('mph', item.mph, mph => changeWidget(id, { mph })));
-                    if (id === 'nav') row.append(
-                        toggleControl('주행 방향 고정', item.heading, heading => changeWidget(id, { heading })),
-                        toggleControl('속도 연동 확대', item.autoZoom, autoZoom => changeWidget(id, { autoZoom })),
-                        toggleControl('지나온 경로', item.trail, trail => changeWidget(id, { trail })));
                     wrap.append(row);
                     if (openDesignId === id) wrap.append(buildDesignPanel(id, widget));
                 }
@@ -820,7 +866,8 @@
     }
 
     function init() {
-        for (const [id, title, , minW, minH] of legacy) register(id, title, { panel: $('panel-' + id), minW, minH });
+        for (const [id, title, , minW, minH] of legacy) register(id, title, { panel: $('panel-' + id), minW, minH, map: id === 'nav' });
+        register('nav-drive', '주행 안내 지도', { panel: $('panel-nav-drive'), minW: 3, minH: 5, map: true });
         grid.querySelectorAll('.col').forEach(column => column.remove());
         window.DashboardMetrics.register(register);
         for (const widget of widgets.values()) {
@@ -923,5 +970,6 @@
     }
 
     window.DashboardLayout = { init, openSettings, options: id => items().find(item => item.id === id) || {},
+        setMapZoom: (id, zoom) => changeWidget(id, { mapZoom: Math.max(-5, Math.min(2, zoom)) }),
         warningEnabled: id => !profile().disabled.includes(id) };
 })();

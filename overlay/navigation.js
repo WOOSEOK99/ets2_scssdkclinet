@@ -4,7 +4,7 @@
     const POI_FILTER_KEY = 'ets-nav-poi-filters-v1';
     const AUTO_CARGO_KEY = 'ets-nav-auto-cargo-v1';
     const DEFAULT_POI_FILTERS = {
-        city: false,
+        city: true,
         company: true,
         fuel: true,
         rest: false,
@@ -14,14 +14,13 @@
         train: true
     };
 
-    let map, marker, icon, trail, selected, meta, projector, poiIndex;
-    let routeRoadSource, routeFerrySource, poiSource, pinSource;
-    let tracking = true;
-    let resumeAt = 0;
-    let manualZoomUntil = 0;
-    let lastAutoZoomAt = 0;
-    let autoZoomBand = null;
-    let lastHeadingEnabled = null;
+    let maps, selected, meta, projector, poiIndex;
+    let routeOrigin = null;
+    let progress = null;
+    let pendingRoute = false;
+    let waitingForPosition = false;
+    let searchMap = 'nav';
+    let speedLimit = 0;
     let lastPosition;
     let segments = [[]];
     let reportedVersion = '';
@@ -38,7 +37,6 @@
     let routeRequestSeq = 0;
     let nextPoint = 0;
     let trailDirty = true;
-    let trailVisible;
     let online = false;
     let mapMissing = false;
 
@@ -55,7 +53,6 @@
     let appliedCargoKey = '';
     let lastCargoMatch = null;
     let noJobStreak = 0;
-    let rerouting = false;
     let lastRerouteAtMs = -Infinity;
     let lastReroutePos = null;
     let lastRerouteRouteSig = '';
@@ -74,7 +71,6 @@
     let replayLabel = '';
 
     const $ = id => document.getElementById(id);
-    const options = () => window.DashboardLayout.options('nav');
 
     function loadPoiFilters() {
         try {
@@ -141,13 +137,6 @@
         return null;
     }
 
-    function clampZoom(z) {
-        if (!projector) return z;
-        const minZ = Number.isInteger(projector.minZoom) ? projector.minZoom : 0;
-        const maxZ = Number.isInteger(projector.maxZoom) ? projector.maxZoom : 5;
-        return Math.max(minZ, Math.min(maxZ, z));
-    }
-
     function isAutoCargoEnabled() {
         const el = $('nav-auto-cargo');
         if (el) return Boolean(el.checked);
@@ -162,9 +151,9 @@
     }
 
     function makeCargoKey(job) {
-        if (!job || !job.onJob || !job.destination) return '';
-        const d = job.destination;
-        return [d.cityId || '', d.city || '', d.companyId || '', d.company || ''].join('|');
+        const d = NavPoi.cargoTarget(job);
+        if (!job?.onJob) return '';
+        return [job.cargoLoaded === false ? 'pickup' : 'delivery', d?.cityId, d?.city, d?.companyId, d?.company].join('|');
     }
 
     function getEffectiveRerouteCooldownMs() {
@@ -181,21 +170,6 @@
             initialLastRerouteAt: lastRerouteAtMs,
             initialLastReroutePos: lastReroutePos
         });
-    }
-
-    function updateTrackButtonLabel() {
-        const btn = $('map-track-btn');
-        if (!btn) return;
-        if (!tracking) {
-            btn.textContent = '따라가기 해제';
-            btn.setAttribute('aria-pressed', 'false');
-        } else if (Date.now() < resumeAt) {
-            btn.textContent = '따라가기 일시정지';
-            btn.setAttribute('aria-pressed', 'false');
-        } else {
-            btn.textContent = '차량 따라가기';
-            btn.setAttribute('aria-pressed', 'true');
-        }
     }
 
     function updateGuideButtonLabel() {
@@ -231,12 +205,12 @@
         if (!destination) {
             badge.textContent = '대기';
             summary.textContent = lastJob?.onJob
-                ? (poiIndex ? '화물 목적지 준비 중' : '지도·POI 로딩 대기')
+                ? (lastCargoKey && !lastCargoMatch ? '화물 목적지 매칭 실패' : poiIndex ? '화물 목적지 준비 중' : '지도·POI 로딩 대기')
                 : '목적지 미설정';
             return;
         }
 
-        const srcLabel = destination.source === 'cargo' ? '화물 자동' : '수동';
+        const srcLabel = destination.source === 'cargo' ? (destination.pickup ? '화물 픽업' : '화물 자동') : '수동';
         const srcClass = destination.source === 'cargo' ? 'cargo' : 'manual';
         const st = guidanceStatus || (arrivalNotified ? 'arrived' : guidanceActive ? 'guiding' : guidanceUserPaused ? 'paused' : 'ready');
         if (st === 'arrived') {
@@ -303,6 +277,7 @@
 
     function select(game) {
         const gameChanged = selected && game && selected !== game;
+        if (gameChanged) lastJob = null;
         selected = game;
         reportedVersion = '';
         lastPosition = undefined;
@@ -310,17 +285,19 @@
         projector = null;
         poiIndex = null;
         mapMissing = false;
-        clearRoute(gameChanged);
+        clearRoute(gameChanged || destination?.source === 'cargo');
+        waitingForPosition = Boolean(destination);
         const sequence = ++loadSequence;
-        if (map) { map.setTarget(null); map = null; }
+        maps?.dispose();
+        maps = null;
+        clickCandidate = null;
+        $('nav-click-bar').hidden = true;
         segments = [[]];
         trailDirty = true;
-        autoZoomBand = null;
-        lastAutoZoomAt = 0;
-        lastHeadingEnabled = null;
         lastCargoKey = '';
         appliedCargoKey = '';
         lastCargoMatch = null;
+        updateCargoCard(lastJob);
         updateNavStatusBar();
         $('map-version').textContent = '';
         if (!game) {
@@ -405,6 +382,7 @@
             refreshSearchResults();
             updateCargoCard(lastJob);
             syncCargoState();
+            if (waitingForPosition && !pendingRoute && !isCurrentFrameReplaying) requestRoute();
             updateNavStatusBar();
         });
     }
@@ -435,183 +413,36 @@
     }
 
     function buildMap(tileUrlBase) {
-        const extent = [0, 0, projector.width, projector.height];
-        const projection = new ol.proj.Projection({ code: `dashboard-${selected.toLowerCase()}`, units: 'pixels', extent });
-        const resolutions = Array.from({ length: projector.maxZoom + 1 }, (_, i) => 2 ** (projector.maxZoom - i));
-        const grid = new ol.tilegrid.TileGrid({
-            extent, origin: [0, projector.height], tileSize: [projector.tileSize, projector.tileSize], resolutions
+        maps = NavMaps.create({
+            game: selected, projector, tileUrlBase,
+            onClick: (id, item) => {
+                useSearchMap(id);
+                choosePoint(item);
+            },
+            onTracking: (id, tracking) => sendNavLogEvent('tracking', { widget: id, tracking })
         });
-
-        icon = new ol.style.Icon({
-            anchor: [0.5, 39], anchorXUnits: 'fraction', anchorYUnits: 'pixels',
-            rotateWithView: true, src: '/map/img/player_proportions.png'
-        });
-        marker = new ol.Feature();
-        marker.setStyle(new ol.style.Style({ image: icon }));
-        trail = new ol.Feature({ geometry: new ol.geom.MultiLineString([]) });
-        trail.setStyle(new ol.style.Style({ stroke: new ol.style.Stroke({ color: '#38bdf8', width: 3 }) }));
-
-        routeRoadSource = new ol.source.Vector({ wrapX: false });
-        routeFerrySource = new ol.source.Vector({ wrapX: false });
-        poiSource = new ol.source.Vector({ wrapX: false });
-        pinSource = new ol.source.Vector({ wrapX: false });
-
-        const tileLayer = new ol.layer.Tile({
-            extent,
-            source: new ol.source.XYZ({ projection, tileGrid: grid, wrapX: false, url: `${tileUrlBase}/${projector.format}` })
-        });
-        const routeRoadLayer = new ol.layer.Vector({
-            source: routeRoadSource,
-            style: new ol.style.Style({ stroke: new ol.style.Stroke({ color: '#a855f7', width: 5 }) })
-        });
-        const routeFerryLayer = new ol.layer.Vector({
-            source: routeFerrySource,
-            style: new ol.style.Style({ stroke: new ol.style.Stroke({ color: '#2dd4bf', width: 4, lineDash: [10, 8] }) })
-        });
-        const poiLayer = new ol.layer.Vector({
-            source: poiSource,
-            style: feature => {
-                const kind = feature.get('kind');
-                const cat = window.NavPoi.CATEGORIES[kind] || { color: '#94a3b8' };
-                const zoom = map ? map.getView().getZoom() : 0;
-                if (zoom < 2 && kind !== 'city' && kind !== 'ferry' && kind !== 'train') return null;
-                return new ol.style.Style({
-                    image: new ol.style.Circle({
-                        radius: kind === 'city' ? 5 : 4,
-                        fill: new ol.style.Fill({ color: cat.color }),
-                        stroke: new ol.style.Stroke({ color: '#0f172a', width: 1.5 })
-                    }),
-                    text: (zoom >= 3 || kind === 'city') ? new ol.style.Text({
-                        text: feature.get('label') || '',
-                        font: '11px sans-serif',
-                        offsetY: -10,
-                        fill: new ol.style.Fill({ color: '#f8fafc' }),
-                        stroke: new ol.style.Stroke({ color: '#0f172a', width: 2.5 })
-                    }) : undefined
-                });
-            }
-        });
-        const pinLayer = new ol.layer.Vector({ source: pinSource });
-        const vectors = new ol.layer.Vector({ source: new ol.source.Vector({ features: [trail, marker], wrapX: false }) });
-
-        const initialZoom = clampZoom(Math.max(1, projector.maxZoom - 2));
-        map = new ol.Map({
-            target: 'ets2map',
-            controls: [],
-            interactions: ol.interaction.defaults({ altShiftDragRotate: false, pinchRotate: false }),
-            layers: [tileLayer, routeFerryLayer, routeRoadLayer, poiLayer, pinLayer, vectors],
-            view: new ol.View({
-                projection, extent,
-                center: [projector.width / 2, projector.height / 2],
-                resolutions, minZoom: projector.minZoom || 0, maxZoom: projector.maxZoom, zoom: initialZoom
-            })
-        });
-
-        map.on('pointerdrag', () => {
-            if (tracking) {
-                resumeAt = Date.now() + 6000;
-                updateTrackButtonLabel();
-            }
-        });
-        map.getViewport().addEventListener('wheel', () => {
-            manualZoomUntil = Date.now() + 12000;
-            if (tracking) {
-                resumeAt = Date.now() + 6000;
-                updateTrackButtonLabel();
-            }
-        }, { passive: true });
-        map.on('singleclick', handleMapClick);
-        map.getView().on('change:resolution', () => { if (poiSource) poiSource.changed(); });
+        maps.syncLayout();
         drawPins();
-        drawRoutePolyline(activeRoute?.polyline || []);
-        updateTrackButtonLabel();
     }
 
-    function handleMapClick(evt) {
-        if (!map || !projector) return;
-        const coord = evt.coordinate;
-        const world = projector.unproject(coord[0], coord[1]);
-        let label = `좌표 (${Math.round(world.x)}, ${Math.round(world.z)})`;
-        let picked = { x: world.x, z: world.z, label, kind: 'point' };
-
-        const hit = map.forEachFeatureAtPixel(evt.pixel, feat => feat.get('poiItem') || null);
-        if (hit) {
-            picked = { x: hit.x, z: hit.z, label: hit.city && hit.kind !== 'city' ? `${hit.name} (${hit.city})` : hit.name, kind: hit.kind };
-        }
-        clickCandidate = picked;
-        $('nav-click-label').textContent = picked.label;
+    function choosePoint(item) {
+        const label = !item.name ? `좌표 (${Math.round(item.x)}, ${Math.round(item.z)})`
+            : item.city && item.kind !== 'city' ? `${item.name} (${item.city})` : item.name;
+        clickCandidate = { x: item.x, z: item.z, label, kind: item.kind || 'point' };
+        $('nav-click-label').textContent = label;
         $('nav-click-bar').hidden = false;
     }
 
     function refreshPoiLayer() {
-        if (!poiSource || !projector || !poiIndex) return;
-        poiSource.clear();
-        const feats = [];
-        for (const item of poiIndex.items) {
-            if (!poiFilters[item.kind]) continue;
-            const pt = projector.project(item.x, item.z);
-            const f = new ol.Feature({
-                geometry: new ol.geom.Point(pt),
-                kind: item.kind,
-                label: item.kind === 'city' ? item.name : (item.name || ''),
-                poiItem: item
-            });
-            feats.push(f);
-        }
-        poiSource.addFeatures(feats);
+        maps?.setPoi(poiIndex, poiFilters);
     }
 
     function drawPins() {
-        if (!pinSource || !projector) return;
-        pinSource.clear();
-        const addPin = (pt, color, text) => {
-            const p = projector.project(pt.x, pt.z);
-            const f = new ol.Feature({ geometry: new ol.geom.Point(p) });
-            f.setStyle(new ol.style.Style({
-                image: new ol.style.Circle({
-                    radius: 7,
-                    fill: new ol.style.Fill({ color }),
-                    stroke: new ol.style.Stroke({ color: '#0f172a', width: 2 })
-                }),
-                text: new ol.style.Text({
-                    text, font: 'bold 11px sans-serif', offsetY: -13,
-                    fill: new ol.style.Fill({ color: '#ffffff' }),
-                    stroke: new ol.style.Stroke({ color: '#0f172a', width: 3 })
-                })
-            }));
-            pinSource.addFeature(f);
-        };
-        waypoints.forEach((wp, i) => addPin(wp, '#f59e0b', `경유 ${i + 1}`));
-        if (destination) addPin(destination, '#ef4444', destination.label || '목적지');
+        maps?.setPins(routeOrigin, waypoints, destination);
     }
 
-    function drawRoutePolyline(poly) {
-        if (!routeRoadSource || !routeFerrySource || !projector) return;
-        routeRoadSource.clear();
-        routeFerrySource.clear();
-        if (!Array.isArray(poly) || poly.length < 2) return;
-
-        let curCoords = [];
-        let curIsFerry = (poly[0][2] || 0) > 0;
-        const flush = () => {
-            if (curCoords.length < 2) return;
-            const feat = new ol.Feature({ geometry: new ol.geom.LineString(curCoords) });
-            if (curIsFerry) routeFerrySource.addFeature(feat);
-            else routeRoadSource.addFeature(feat);
-        };
-        for (let i = 0; i < poly.length; i++) {
-            const p = projector.project(poly[i][0], poly[i][1]);
-            const isFerry = (poly[i][2] || 0) > 0;
-            if (i > 0 && isFerry !== curIsFerry) {
-                curCoords.push(p);
-                flush();
-                curCoords = [p];
-                curIsFerry = isFerry;
-            } else {
-                curCoords.push(p);
-            }
-        }
-        flush();
+    function drawRoute() {
+        maps?.updateRoute(activeRoute, progress);
     }
 
     function renderLaneStrip(laneGuidance) {
@@ -680,6 +511,7 @@
 
     function dispatchGuidance(payload) {
         lastGuidanceDispatch = payload;
+        renderDrivingInfo();
         document.dispatchEvent(new CustomEvent('dashboardguidance', { detail: payload }));
     }
 
@@ -687,6 +519,10 @@
         const wasGuiding = guidanceActive;
         const prevDestLabel = destination?.label || '';
         routeRequestSeq++;
+        pendingRoute = false;
+        waitingForPosition = false;
+        progress = null;
+        routeOrigin = null;
         activeRoute = null;
         tracker = null;
         guidanceActive = false;
@@ -702,16 +538,12 @@
         if (resetDestination) {
             waypoints = [];
             destination = null;
-            if (clearReason === 'manual_clear' || clearReason === 'cargo_ended') {
-                // Keep appliedCargoKey cleared when cargo ends so a new job starts cleanly.
-                if (clearReason === 'cargo_ended') appliedCargoKey = '';
-            }
+            if (clearReason === 'manual_clear') appliedCargoKey = lastCargoKey;
         }
         if (wasGuiding && clearReason) {
             sendNavLogEvent('guidance', { status: 'stopped', reason: clearReason, destination: prevDestLabel });
         }
-        if (routeRoadSource) routeRoadSource.clear();
-        if (routeFerrySource) routeFerrySource.clear();
+        drawRoute();
         drawPins();
         renderWaypointsList();
         renderLaneStrip(null);
@@ -728,11 +560,13 @@
     function requestRoute(isReroute = false, cause = '', opts = null) {
         const autoStartGuidance = opts?.autoStartGuidance !== false;
         if (!selected || !destination) return Promise.resolve(null);
-        if (!isPositionReady(lastPosition, lastLocalScale)) {
+        if (!meta || !isPositionReady(lastPosition, lastLocalScale)) {
+            waitingForPosition = true;
             $('nav-route-status').textContent = '트럭 현재 위치 수신 후 경로를 계산합니다.';
             return Promise.resolve(null);
         }
-        if (meta && !meta.hasRoadGraph) {
+        waitingForPosition = false;
+        if (!meta.hasRoadGraph) {
             $('nav-route-status').textContent = '도로 그래프 데이터가 없어 자체 경로를 계산할 수 없습니다.';
             updateSelfReadouts(null, null);
             return Promise.resolve(null);
@@ -749,6 +583,8 @@
         }
 
         const seq = ++routeRequestSeq;
+        pendingRoute = true;
+        const start = { x: lastPosition.x, z: lastPosition.z };
         const mode = $('nav-route-mode')?.value || 'highway';
         const from = `${lastPosition.x},${lastPosition.z}`;
         const to = `${destination.x},${destination.z}`;
@@ -781,8 +617,8 @@
                     activeRoute = null;
                     tracker = null;
                     guidanceActive = false;
-                    if (routeRoadSource) routeRoadSource.clear();
-                    if (routeFerrySource) routeFerrySource.clear();
+                    progress = null;
+                    drawRoute();
                     renderLaneStrip(null);
                     updateSelfReadouts(null, null);
                     $('nav-route-status').textContent = res?.message || '경로를 찾을 수 없습니다.';
@@ -815,7 +651,10 @@
                 lastPassedWaypointCount = 0;
                 lastPassedWaypointIndices = [];
                 tracker = createGuidanceTracker(res);
-                drawRoutePolyline(res.polyline);
+                if (!isReroute || !routeOrigin) routeOrigin = start;
+                progress = null;
+                drawPins();
+                drawRoute();
                 updateSelfReadouts(res.totalDistanceM, res.totalTimeSec);
                 $('nav-route-status').textContent = formatRouteStatusText(res);
 
@@ -848,8 +687,12 @@
                 }
 
                 updateNavStatusBar(guidanceActive ? 'guiding' : guidanceUserPaused ? 'paused' : 'ready');
-                dispatchGuidance({
-                    status: guidanceActive ? 'guiding' : 'ready',
+                if (guidanceActive) {
+                    stepGuidance();
+                    render();
+                }
+                else dispatchGuidance({
+                    status: 'ready',
                     pausedByUser: guidanceUserPaused,
                     destinationSource: destination?.source || 'manual',
                     remainingM: res.totalDistanceM,
@@ -874,6 +717,8 @@
                 }
                 sendNavLogEvent('error', { context: isReroute ? 'reroute_fetch' : 'route_fetch', message: '경로 탐색 요청 실패' });
                 return null;
+            }).finally(() => {
+                if (seq === routeRequestSeq) pendingRoute = false;
             });
     }
 
@@ -900,9 +745,8 @@
             consecutiveSameReroutes = 0;
         }
 
-        if (g.remainingPolyline && g.remainingPolyline.length >= 2) {
-            drawRoutePolyline(g.remainingPolyline);
-        }
+        progress = g;
+        drawRoute();
         updateSelfReadouts(g.remainingM, g.remainingSec);
         renderLaneStrip(g.laneGuidance);
         updateNavStatusBar(g.status);
@@ -1003,9 +847,8 @@
             laneGuidance: g.laneGuidance
         });
 
-        if (g.shouldReroute && !rerouting && destination) {
-            rerouting = true;
-            requestRoute(true, g.offRouteReason || 'lateral_deviation').finally(() => { rerouting = false; });
+        if (g.shouldReroute && !pendingRoute && destination && !isCurrentFrameReplaying) {
+            requestRoute(true, g.offRouteReason || 'lateral_deviation');
         }
     }
 
@@ -1023,96 +866,73 @@
         nextPoint = Date.now() + 600;
     }
 
-    function pickAutoZoomBand(speed, prevBand) {
-        // Hysteresis prevents zoom oscillation near thresholds.
-        if (prevBand === 2) {
-            if (speed <= 38) return 0;
-            if (speed <= 78) return 1;
-            return 2;
-        }
-        if (prevBand === 1) {
-            if (speed >= 88) return 2;
-            if (speed <= 38) return 0;
-            return 1;
-        }
-        if (speed >= 88) return 2;
-        if (speed >= 48) return 1;
-        return 0;
-    }
-
     function render() {
-        if (!map || !projector || !lastPosition) return;
-        const { x, z, heading } = lastPosition;
+        if (!maps || !projector || !lastPosition) return;
+        const { x, z } = lastPosition;
         const point = projector.project(x, z);
         if (point[0] < 0 || point[0] > projector.width || point[1] < 0 || point[1] > projector.height) {
             $('map-version').textContent = `${selected} · 지도 범위 밖`;
-            marker.setGeometry(undefined);
+            maps.render(null, lastSpeed);
             return;
         }
-        const opts = options();
         $('map-version').textContent = isCurrentFrameReplaying ? `${reportedVersion} · 재현` : reportedVersion;
-        const rad = heading * Math.PI * 2;
-        const geometry = marker.getGeometry();
-        if (geometry) geometry.setCoordinates(point);
-        else marker.setGeometry(new ol.geom.Point(point));
-        icon.setRotation(-rad);
-        if (opts.trail) record(point);
-        if (trailDirty || opts.trail !== trailVisible) {
-            trail.getGeometry().setCoordinates(opts.trail ? segments : []);
-            trailVisible = opts.trail;
-            trailDirty = false;
-        }
-        const view = map.getView();
-        const now = Date.now();
-        updateTrackButtonLabel();
-
-        if (!opts.heading && lastHeadingEnabled !== false) {
-            view.setRotation(0);
-        }
-        lastHeadingEnabled = Boolean(opts.heading);
-
-        if (tracking && now >= resumeAt) {
-            if (opts.autoZoom && now >= manualZoomUntil) {
-                const band = pickAutoZoomBand(lastSpeed, autoZoomBand);
-                if (band !== autoZoomBand && (autoZoomBand === null || now - lastAutoZoomAt >= 3000)) {
-                    const zBase = clampZoom(Math.max(2, projector.maxZoom - 2));
-                    const targetZ = band === 2 ? clampZoom(zBase - 1) : band === 1 ? zBase : clampZoom(zBase + 1);
-                    view.setZoom(targetZ);
-                    autoZoomBand = band;
-                    lastAutoZoomAt = now;
-                }
+        const opts = DashboardLayout.options('nav');
+        if (opts.visible && opts.trail) {
+            record(point);
+            if (trailDirty) {
+                maps.setTrail(segments);
+                trailDirty = false;
             }
-            const res = view.getResolution();
-            const mapSize = map.getSize();
-            const heightPx = mapSize && Number.isFinite(mapSize[1]) && mapSize[1] > 0 ? mapSize[1] : 300;
-            const validRes = Number.isFinite(res) && res > 0 ? res : 1;
-            const ahead = opts.heading ? Math.min(lastSpeed * 0.25, heightPx * validRes / 3) : 0;
-            view.setCenter([point[0] + Math.sin(-rad) * ahead, point[1] + Math.cos(-rad) * ahead]);
-            view.setRotation(opts.heading ? rad : 0);
         }
+        maps.render(lastPosition, lastSpeed);
+        renderDrivingInfo();
+    }
+
+    function renderDrivingInfo() {
+        const opts = DashboardLayout.options('nav-drive');
+        if (!opts.visible) return;
+        const turn = $('drive-turn');
+        turn.hidden = $('nav-turn-banner').hidden;
+        if (!turn.hidden) {
+            for (const [i, id] of ['nav-turn-icon', 'nav-turn-text', 'nav-turn-dist'].entries()) {
+                const value = $(id).textContent;
+                if (turn.children[i].textContent !== value) turn.children[i].textContent = value;
+            }
+        }
+        $('drive-speed').hidden = !opts.showSpeed;
+        $('drive-limit').hidden = !opts.showLimit || !(speedLimit > 0);
+        $('drive-speed').textContent = Math.round(lastSpeed) + ' km/h';
+        $('drive-limit').textContent = Math.round(speedLimit);
+        $('drive-destination').textContent = $('nav-dest-badge').textContent + ' · ' + $('nav-dest-summary').textContent;
+        $('drive-cargo-return').hidden = $('nav-cargo-return').hidden;
+        const g = lastGuidanceDispatch;
+        $('drive-eta').textContent = g && g.status !== 'idle'
+            ? `자체 경로 ${NavGuidance.formatDist(g.remainingM)} · ${NavGuidance.formatDuration(g.remainingSec)}` : '';
     }
 
     function updateCargoCard(job) {
         const card = $('nav-cargo-card');
         if (!card) return;
+        const target = NavPoi.cargoTarget(job);
+        const title = job?.cargoLoaded === false ? '화물 픽업' : '화물 목적지';
         if (!lastCargoMatch) {
             if (!job || !job.onJob) { card.hidden = true; return; }
             card.hidden = false;
-            $('nav-cargo-label').textContent = `화물 목적지: ${job.destination?.city || ''} ${job.destination?.company || ''} (지도 매칭 없음)`;
+            $('nav-cargo-label').textContent = `${title}: ${target?.city || ''} ${target?.company || ''} (지도 매칭 없음)`;
             $('nav-cargo-go').disabled = true;
             return;
         }
         card.hidden = false;
         const tag = lastCargoMatch.matchType === 'exact' ? '정확 일치' : lastCargoMatch.matchType === 'company' ? '회사 일치' : '도시 중심';
-        $('nav-cargo-label').textContent = `화물 목적지 [${tag}]: ${lastCargoMatch.label}`;
+        $('nav-cargo-label').textContent = `${title} [${tag}]: ${lastCargoMatch.label}`;
         $('nav-cargo-go').disabled = false;
     }
 
     function applyCargoDestination(match, cargoKey) {
         if (!match || !match.target) return;
         const t = match.target;
-        destination = { x: t.x, z: t.z, label: match.label, kind: t.kind, source: 'cargo' };
-        waypoints = [];
+        if (destination || waypoints.length) clearRoute(true, 'cargo_changed');
+        destination = { x: t.x, z: t.z, label: match.label, kind: t.kind, source: 'cargo', pickup: lastJob?.cargoLoaded === false };
         guidanceUserPaused = false;
         appliedCargoKey = cargoKey || lastCargoKey;
         drawPins();
@@ -1123,6 +943,7 @@
 
     function handleCargoEnded() {
         const hadCargo = Boolean(lastCargoKey || lastCargoMatch || appliedCargoKey);
+        lastJob = null;
         lastCargoKey = '';
         lastCargoMatch = null;
         appliedCargoKey = '';
@@ -1139,27 +960,37 @@
         if (!lastJob || !lastJob.onJob) {
             return;
         }
+        const key = makeCargoKey(lastJob);
+        if (key !== lastCargoKey && lastCargoKey) {
+            lastCargoKey = '';
+            lastCargoMatch = null;
+            appliedCargoKey = '';
+            if (destination?.source === 'cargo') clearRoute(true, 'cargo_changed');
+        }
         if (!poiIndex || !meta || mapMissing || !isPositionReady(lastPosition, lastLocalScale)) {
             updateCargoCard(lastJob);
             updateNavStatusBar();
             return;
         }
-        const key = makeCargoKey(lastJob);
         if (key !== lastCargoKey) {
             lastCargoKey = key;
-            lastCargoMatch = window.NavPoi.matchCargoDestination(poiIndex, lastJob, lastPosition);
+            const target = NavPoi.cargoTarget(lastJob);
+            lastCargoMatch = NavPoi.matchCargoDestination(poiIndex, lastJob);
+            // A city fallback is useful for search, but cannot identify the requested depot.
+            if (lastCargoMatch?.matchType === 'city' && (target?.companyId || target?.company)) lastCargoMatch = null;
             updateCargoCard(lastJob);
+            updateNavStatusBar();
+            renderDrivingInfo();
             sendNavLogEvent('cargo_match', {
+                phase: lastJob.cargoLoaded === false ? 'pickup' : 'delivery',
                 matchType: lastCargoMatch?.matchType || 'none',
-                city: lastCargoMatch?.city || lastJob.destination?.city || '',
-                company: lastCargoMatch?.company || lastJob.destination?.company || '',
-                destination: lastCargoMatch?.label || `${lastJob.destination?.city || ''} ${lastJob.destination?.company || ''}`.trim()
+                city: lastCargoMatch?.city || target?.city || '',
+                company: lastCargoMatch?.company || target?.company || '',
+                destination: lastCargoMatch?.label || `${target?.city || ''} ${target?.company || ''}`.trim()
             });
         }
         if (lastCargoMatch && isAutoCargoEnabled() && destination?.source !== 'manual' && appliedCargoKey !== key) {
             applyCargoDestination(lastCargoMatch, key);
-        } else {
-            updateNavStatusBar();
         }
     }
 
@@ -1199,8 +1030,8 @@
         }
 
         if (game !== selected) select(game);
-        else if (wasOffline && !map) select(game);
-        if (map) $('map-availability').hidden = true;
+        else if (wasOffline && !maps) select(game);
+        if (maps) $('map-availability').hidden = true;
 
         const nowMs = Date.now();
         const curLocalScale = Number.isFinite(Number(data.clock?.localScale)) ? Number(data.clock.localScale) : 0;
@@ -1228,6 +1059,7 @@
             lastPosition = pos;
             lastSignedSpeed = Number.isFinite(Number(data.truck.speed?.kph)) ? Number(data.truck.speed.kph) : 0;
             lastSpeed = Math.abs(lastSignedSpeed);
+            speedLimit = data.navigation?.speedLimitKph || 0;
             lastGear = Number.isFinite(Number(data.truck.gear?.displayed))
                 ? Number(data.truck.gear.displayed)
                 : (Number.isFinite(Number(data.truck.gear?.selected)) ? Number(data.truck.gear.selected) : 0);
@@ -1241,9 +1073,9 @@
 
         // Handle job lifecycle first so completed/cancelled cargo routes are cleaned before any reroute.
         if (data.job && !isCurrentFrameReplaying) {
-            lastJob = data.job;
             const evEnded = Boolean(data.events?.jobDelivered || data.events?.jobCancelled || data.events?.jobFinished);
             if (data.job.onJob && !evEnded) {
+                lastJob = data.job;
                 noJobStreak = 0;
                 syncCargoState();
             } else {
@@ -1254,11 +1086,11 @@
             }
         }
 
-        if (data.truck?.position) {
-            if (options().visible) render();
-            if (wasOffline && destination && !activeRoute && !rerouting && !isCurrentFrameReplaying) {
+        if (isPositionReady(data.truck?.position, curLocalScale)) {
+            if (destination && !activeRoute && !pendingRoute && !isCurrentFrameReplaying &&
+                (wasOffline || waitingForPosition)) {
                 requestRoute(false, '', { autoStartGuidance: true });
-            } else if (jumped && destination && !rerouting && !isCurrentFrameReplaying) {
+            } else if (jumped && destination && !pendingRoute && !isCurrentFrameReplaying) {
                 let farFromRoute = true;
                 if (tracker && activeRoute) {
                     const probe = tracker.update({
@@ -1273,6 +1105,7 @@
                 }
             }
             stepGuidance();
+            render();
         }
     }
 
@@ -1303,15 +1136,8 @@
             dist.textContent = item.distanceM != null ? window.NavGuidance.formatDist(item.distanceM) : '';
             btn.append(badge, title, dist);
             btn.addEventListener('click', () => {
-                clickCandidate = { x: item.x, z: item.z, label: item.city && item.kind !== 'city' ? `${item.name} (${item.city})` : item.name, kind: item.kind };
-                $('nav-click-label').textContent = clickCandidate.label;
-                $('nav-click-bar').hidden = false;
-                if (map && projector) {
-                    tracking = false;
-                    resumeAt = 0;
-                    updateTrackButtonLabel();
-                    map.getView().setCenter(projector.project(item.x, item.z));
-                }
+                choosePoint(item);
+                maps?.pan(searchMap, item);
             });
             container.append(btn);
         }
@@ -1537,36 +1363,54 @@
         return true;
     }
 
-    function init() {
-        $('map-track-btn').addEventListener('click', () => {
-            if (tracking && Date.now() < resumeAt) {
-                resumeAt = 0;
-            } else {
-                tracking = !tracking;
-                resumeAt = 0;
-            }
-            sendNavLogEvent('tracking', { tracking });
-            updateTrackButtonLabel();
-            render();
-        });
-        for (const [id, delta] of [['map-zoom-in', 1], ['map-zoom-out', -1]]) {
-            $(id).addEventListener('click', () => {
-                if (!map || !projector) return;
-                manualZoomUntil = Date.now() + 12000;
-                const view = map.getView();
-                view.setZoom(clampZoom(Math.round(view.getZoom()) + delta));
-            });
+    function useSearchMap(id) {
+        searchMap = id;
+        const panel = $('panel-' + id);
+        panel.append($('nav-drawer'), $('nav-click-bar'));
+    }
+
+    function toggleDrawer(id, open) {
+        const drawer = $('nav-drawer');
+        if (open) {
+            if (searchMap !== id) $('nav-click-bar').hidden = true;
+            useSearchMap(id);
         }
+        drawer.hidden = !open;
+        for (const [widget, button] of [['nav', 'nav-drawer-toggle'], ['nav-drive', 'drive-search']]) {
+            $(button).setAttribute('aria-expanded', String(open && id === widget));
+        }
+        if (!open) $('nav-click-bar').hidden = true;
+    }
+
+    function syncLayout() {
+        const overview = DashboardLayout.options('nav').visible;
+        const driving = DashboardLayout.options('nav-drive').visible;
+        const id = overview ? 'nav' : 'nav-drive';
+        if (!DashboardLayout.options(searchMap).visible) {
+            toggleDrawer(searchMap, false);
+            useSearchMap(id);
+        }
+        const host = $(overview ? 'ets2map' : 'drive-map');
+        if ($('map-availability').parentNode !== host) host.append($('map-availability'));
+        for (const key of ['nav', 'nav-drive']) {
+            $('panel-' + key).style.setProperty('--guide-size', DashboardLayout.options(key).guideSize + 'px');
+        }
+        maps?.syncLayout();
+        if (overview || driving) render();
+    }
+
+    function init() {
+        for (const [id, prefix, search] of [['nav', 'map', 'nav-drawer-toggle'], ['nav-drive', 'drive', 'drive-search']]) {
+            $(prefix + '-track-btn').addEventListener('click', () => maps?.track(id));
+            $(prefix + '-zoom-in').addEventListener('click', () => maps?.zoom(id, 1));
+            $(prefix + '-zoom-out').addEventListener('click', () => maps?.zoom(id, -1));
+            $(search).addEventListener('click', () => toggleDrawer(id, $('nav-drawer').hidden || searchMap !== id));
+        }
+        $('nav-drawer-close').addEventListener('click', () => toggleDrawer(searchMap, false));
+        $('map-fit-btn').addEventListener('click', () => maps?.fit());
         $('map-clear-trail').addEventListener('click', () => { segments = [[]]; nextPoint = 0; trailDirty = true; render(); });
 
         // NAV 3: Drawer, search, nearest, filters, click bar
-        $('nav-drawer-toggle').addEventListener('click', () => {
-            const drawer = $('nav-drawer');
-            const open = drawer.hidden;
-            drawer.hidden = !open;
-            $('nav-drawer-toggle').setAttribute('aria-expanded', String(open));
-            if (map) map.updateSize();
-        });
         $('nav-search-input').addEventListener('input', refreshSearchResults);
         $('nav-search-clear').addEventListener('click', () => { $('nav-search-input').value = ''; $('nav-search-results').replaceChildren(); });
         document.querySelectorAll('.nav-near-btn').forEach(btn => {
@@ -1582,28 +1426,31 @@
 
         $('nav-click-dest').addEventListener('click', () => {
             if (!clickCandidate) return;
+            clearRoute(false, 'manual_destination');
             destination = { ...clickCandidate, source: 'manual' };
             guidanceUserPaused = false;
-            $('nav-click-bar').hidden = true;
+            toggleDrawer(searchMap, false);
+            maps?.track(searchMap, true);
             drawPins();
             renderWaypointsList();
             updateNavStatusBar('ready');
+            renderDrivingInfo();
             requestRoute(false, '', { autoStartGuidance: true });
         });
         $('nav-click-wp').addEventListener('click', () => {
             if (!clickCandidate) return;
+            if (destination?.source === 'cargo') destination = { ...destination, source: 'manual' };
             waypoints.push({ ...clickCandidate });
             $('nav-click-bar').hidden = true;
             drawPins();
             renderWaypointsList();
-            if (destination) requestRoute();
+            if (destination) {
+                updateNavStatusBar();
+                requestRoute();
+            }
         });
         $('nav-click-pan').addEventListener('click', () => {
-            if (!clickCandidate || !map || !projector) return;
-            tracking = false;
-            resumeAt = 0;
-            updateTrackButtonLabel();
-            map.getView().setCenter(projector.project(clickCandidate.x, clickCandidate.z));
+            if (clickCandidate) maps?.pan(searchMap, clickCandidate);
         });
         $('nav-click-close').addEventListener('click', () => { $('nav-click-bar').hidden = true; });
 
@@ -1611,6 +1458,7 @@
             if (!lastCargoMatch) return;
             applyCargoDestination(lastCargoMatch, lastCargoKey || makeCargoKey(lastJob));
         };
+        $('drive-cargo-return').addEventListener('click', returnToCargo);
         $('nav-cargo-go').addEventListener('click', returnToCargo);
         const cargoReturnBtn = $('nav-cargo-return');
         if (cargoReturnBtn) cargoReturnBtn.addEventListener('click', returnToCargo);
@@ -1636,14 +1484,13 @@
                 sendNavLogEvent('guidance', { status: 'stopped', reason: 'user_pause', destination: destination?.label || '' });
                 $('nav-turn-banner').hidden = true;
                 renderLaneStrip(null);
-                drawRoutePolyline(activeRoute.polyline);
                 dispatchGuidance({
                     status: 'ready',
                     pausedByUser: true,
                     destinationSource: destination?.source || 'manual',
-                    remainingM: activeRoute.totalDistanceM,
-                    remainingSec: activeRoute.totalTimeSec,
-                    remainingRealSec: activeRoute.realTimeSec || 0,
+                    remainingM: progress?.remainingM ?? activeRoute.totalDistanceM,
+                    remainingSec: progress?.remainingSec ?? activeRoute.totalTimeSec,
+                    remainingRealSec: progress?.remainingRealSec ?? activeRoute.realTimeSec ?? 0,
                     scaleLabel: activeRoute.scaleLabel || '',
                     ferryCount: activeRoute.ferryCount || 0,
                     trainCount: activeRoute.trainCount || 0,
@@ -1749,9 +1596,11 @@
             });
         }
 
-        const resize = () => { if (options().visible && map) { map.updateSize(); render(); } };
-        new ResizeObserver(resize).observe($('ets2map'));
-        document.addEventListener('dashboardlayout', () => { autoZoomBand = null; resize(); });
+        for (const [id, target] of [['nav', 'ets2map'], ['nav-drive', 'drive-map']]) {
+            new ResizeObserver(() => maps?.resize(id)).observe($(target));
+        }
+        document.addEventListener('dashboardlayout', syncLayout);
+        syncLayout();
         select(null);
     }
 
@@ -1760,7 +1609,8 @@
         isReplaying, loadReplayText,
         getState: () => ({
             selected, meta, poiIndex, destination, waypoints, activeRoute,
-            guidanceActive, guidanceUserPaused, tracking, resumeAt,
+            guidanceActive, guidanceUserPaused, position: lastPosition, job: lastJob,
+            ...maps?.getState('nav'), driving: maps?.getState('nav-drive'),
             lastCargoMatch, appliedCargoKey,
             lastRerouteAtMs, lastReroutePos, consecutiveSameReroutes,
             lastGuidance: lastGuidanceDispatch,

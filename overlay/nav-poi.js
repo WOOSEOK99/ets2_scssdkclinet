@@ -269,15 +269,21 @@
         return list.slice(0, limit || 8);
     }
 
-    function matchCargoDestination(index, job, origin) {
-        if (!index || !job || !job.onJob || !job.destination) return null;
-        const dst = job.destination;
+    function cargoTarget(job) {
+        if (!job?.onJob) return null;
+        return job.cargoLoaded === false ? job.source : job.destination;
+    }
+
+    function matchCargoDestination(index, job) {
+        const dst = cargoTarget(job);
+        if (!index || !dst) return null;
         const rawCityId = (dst.cityId || '').trim();
         const rawCityName = (dst.city || '').trim();
         const rawCompId = (dst.companyId || '').trim();
         const rawCompName = (dst.company || '').trim();
 
-        const compMatches = item => (rawCompId && tokensMatch(item.id, rawCompId)) || (rawCompName && tokensMatch(item.name, rawCompName));
+        // A display name may be shared by multiple depots. Prefer the SDK identifier.
+        const compMatches = item => rawCompId ? tokensMatch(item.id, rawCompId) : tokensMatch(item.name, rawCompName);
         const hasCityQuery = Boolean(rawCityId || rawCityName);
         const hasCompQuery = Boolean(rawCompId || rawCompName);
 
@@ -286,10 +292,7 @@
             if (resolvedCity) {
                 if (hasCompQuery) {
                     const inCity = index.companies.filter(c => companyMatchesCity(c, resolvedCity) && compMatches(c));
-                    if (inCity.length > 0) {
-                        if (origin && inCity.length > 1) {
-                            inCity.sort((a, b) => (distanceM(origin, a) || 0) - (distanceM(origin, b) || 0));
-                        }
+                    if (inCity.length === 1) {
                         const picked = inCity[0];
                         return {
                             matchType: 'exact',
@@ -316,10 +319,7 @@
                     ((rawCityId && tokensMatch(c.cityId, rawCityId)) || (rawCityName && tokensMatch(c.city, rawCityName))) &&
                     compMatches(c)
                 );
-                if (directCityMatch.length > 0) {
-                    if (origin && directCityMatch.length > 1) {
-                        directCityMatch.sort((a, b) => (distanceM(origin, a) || 0) - (distanceM(origin, b) || 0));
-                    }
+                if (directCityMatch.length === 1) {
                     const picked = directCityMatch[0];
                     return {
                         matchType: 'exact',
@@ -336,10 +336,7 @@
         // Only when no destination city is provided at all, allow company-only matching.
         if (hasCompQuery) {
             const anyComp = index.companies.filter(compMatches);
-            if (anyComp.length > 0) {
-                if (origin && anyComp.length > 1) {
-                    anyComp.sort((a, b) => (distanceM(origin, a) || 0) - (distanceM(origin, b) || 0));
-                }
+            if (anyComp.length === 1) {
                 const picked = anyComp[0];
                 return {
                     matchType: 'company',
@@ -353,5 +350,5 @@
         return null;
     }
 
-    return { CATEGORIES, createProjector, buildIndex, search, nearest, matchCargoDestination, distanceM, normalize, transliterateGerman, resolveDestinationCity };
+    return { CATEGORIES, createProjector, buildIndex, search, nearest, cargoTarget, matchCargoDestination, distanceM, normalize, transliterateGerman, resolveDestinationCity };
 });
