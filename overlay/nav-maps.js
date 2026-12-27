@@ -160,20 +160,44 @@
             const vehicle = layer('vehicle', new ol.style.Style({ image: icon }));
             const map = new ol.Map({
                 controls: [], view,
-                interactions: ol.interaction.defaults({ altShiftDragRotate: false, pinchRotate: false }),
+                interactions: ol.interaction.defaults({ altShiftDragRotate: false, pinchRotate: false, mouseWheelZoom: false }),
                 layers: [new ol.layer.Tile({ extent, source: tiles }), trace, route, poi, pins, vehicle]
             });
             Object.assign(state, { map, view, icon, trace, route, pins, poi, vehicle });
-            const pause = () => {
-                if (state.tracking) state.resumeAt = Date.now() + 6000;
-                state.fitKey = null;
-                updateTrackLabel(state);
-            };
-            map.on('pointerdrag', pause);
-            map.getViewport().addEventListener('wheel', () => {
-                state.manualUntil = Date.now() + 12000;
-                pause();
+            const viewport = map.getViewport();
+            map.on('pointerdrag', () => {
+                state.dragging = true;
+                pause(state);
+            });
+            map.on('pointerup', () => {
+                if (!state.dragging) return;
+                state.dragging = false;
+                pause(state);
+            });
+            viewport.addEventListener('wheel', event => {
+                if (!event.deltaY) return;
+                event.preventDefault();
+                pause(state, true);
+                // The bundled OpenLayers version listens for the legacy mousewheel event.
+                if (Date.now() - state.wheelAt < 80) return;
+                state.wheelAt = Date.now();
+                const pixel = map.getEventPixel(event);
+                const anchor = map.getCoordinateFromPixel(pixel);
+                setZoom(state, Math.round(maxZoom - Math.log2(view.getResolution())) - Math.sign(event.deltaY));
+                if (anchor) view.centerOn(anchor, map.getSize(), pixel);
+            }, { passive: false });
+            viewport.addEventListener('touchstart', event => {
+                if (event.touches.length < 2) return;
+                state.pinching = true;
+                pause(state, true);
             }, { passive: true });
+            const finishPinch = event => {
+                if (!state.pinching || event.touches.length >= 2) return;
+                state.pinching = false;
+                pause(state, true);
+            };
+            viewport.addEventListener('touchend', finishPinch);
+            viewport.addEventListener('touchcancel', finishPinch);
             map.on('singleclick', evt => {
                 const item = map.forEachFeatureAtPixel(evt.pixel, feature => feature.get('poiItem') || null);
                 onClick(id, item || projector.unproject(...evt.coordinate));
@@ -182,9 +206,43 @@
             return state;
         }
 
+        function pause(state, zoom = false) {
+            const now = Date.now();
+            if (state.tracking) state.resumeAt = now + 6000;
+            if (zoom) {
+                state.manualUntil = now + 12000;
+                state.forceFit = false;
+            }
+            state.fitKey = null;
+            updateTrackLabel(state);
+            scheduleResume(state);
+        }
+
+        function scheduleResume(state) {
+            clearTimeout(state.timer);
+            if (!state.tracking || state.dragging || state.pinching) return;
+            const now = Date.now();
+            const next = [state.resumeAt, state.manualUntil].find(time => time > now);
+            if (!next) return;
+            state.timer = setTimeout(() => {
+                follow(state);
+                scheduleResume(state);
+            }, next - now);
+        }
+
         function updateTrackLabel(state) {
-            const button = $(state.id === overview ? 'map-track-btn' : 'drive-track-btn');
-            const paused = Date.now() < state.resumeAt;
+            const prefix = state.id === overview ? 'map' : 'drive';
+            const button = $(prefix + '-track-btn');
+            const paused = state.dragging || state.pinching || Date.now() < state.resumeAt;
+            const route = state.id === overview && (state.opts.autoZoom || state.forceFit) && fitGeometry;
+            const resume = $(prefix + '-resume');
+            resume.hidden = Boolean(state.tracking && !paused && !state.vehicleOnly &&
+                (!state.opts.autoZoom || Date.now() >= state.manualUntil));
+            const title = route ? '전체 경로 복귀' : '차량 위치 복귀';
+            if (resume.title !== title) {
+                resume.title = title;
+                resume.setAttribute('aria-label', title);
+            }
             const label = !state.tracking ? '따라가기 해제' : paused ? '따라가기 일시정지' : '차량 따라가기';
             if (button.textContent !== label) {
                 button.textContent = label;
@@ -193,7 +251,15 @@
         }
 
         function applySettings(state) {
-            const opts = options(state.id);
+            const settings = options(state.id);
+            const panel = $('panel-' + state.id);
+            const size = Math.min(panel.clientWidth, panel.clientHeight);
+            const opts = {
+                ...settings,
+                guideSize: Math.min(settings.guideSize, Math.max(10, Math.round(size / 16))),
+                markerSize: Math.min(settings.markerSize, Math.max(18, Math.round(size / 7))),
+                routeWidth: Math.min(settings.routeWidth, Math.max(2, Math.round(size / 40)))
+            };
             const prev = state.opts;
             state.opts = opts;
             if (prev?.trail !== opts.trail) state.trace.setVisible(state.id === overview && opts.trail);
@@ -214,10 +280,15 @@
                 state.pins.changed();
             }
             if (prev?.mapZoom !== opts.mapZoom || prev?.autoZoom !== opts.autoZoom) {
-                state.manualUntil = prev && prev.autoZoom === opts.autoZoom && state.id === overview
-                    ? Date.now() + 12000 : 0;
+                if (prev?.autoZoom !== opts.autoZoom) {
+                    state.manualUntil = 0;
+                    state.forceFit = state.vehicleOnly = false;
+                } else if (state.id === overview) {
+                    state.manualUntil = Date.now() + 12000;
+                }
                 state.band = null;
                 setZoom(state, baseZoom(state) + opts.mapZoom);
+                scheduleResume(state);
             }
             if (prev?.heading !== opts.heading) {
                 state.view.setRotation(opts.heading ? heading || 0 : 0);
@@ -246,12 +317,12 @@
             const { view, map, opts } = state;
             const now = Date.now();
             updateTrackLabel(state);
-            if (!position || !state.tracking || now < state.resumeAt) return;
+            if (!position || !state.tracking || state.dragging || state.pinching || now < state.resumeAt) return;
             const size = map.getSize();
             if (!size || !size[0] || !size[1]) return;
             const auto = opts.autoZoom && now >= state.manualUntil;
             if (opts.heading) view.setRotation(heading);
-            if (state.id === overview && auto && fitGeometry) {
+            if (state.id === overview && fitGeometry && !state.vehicleOnly && (auto || state.forceFit)) {
                 fit(state, size);
                 return;
             }
@@ -277,6 +348,7 @@
         }
 
         function detach(state) {
+            clearTimeout(state.timer);
             state.map.setTarget(null);
             // OpenLayers 3 keeps source change listeners even after a layer is removed.
             state.map.getLayers().forEach(layer => layer.setSource(null));
@@ -328,6 +400,8 @@
             if (!state) return;
             state.tracking = false;
             state.resumeAt = 0;
+            state.forceFit = false;
+            clearTimeout(state.timer);
             state.view.setCenter(project(point.x, point.z));
             updateTrackLabel(state);
         }
@@ -335,7 +409,12 @@
         function track(id, enable = false) {
             const state = views.get(id);
             if (!state) return;
-            state.tracking = enable || !state.tracking || Date.now() < state.resumeAt;
+            const route = id === overview && state.opts.autoZoom && fitGeometry;
+            const paused = Date.now() < state.resumeAt;
+            state.vehicleOnly = !enable && route && state.tracking && !paused && !state.vehicleOnly;
+            state.tracking = enable || !state.tracking || paused || state.vehicleOnly;
+            state.forceFit = false;
+            clearTimeout(state.timer);
             state.resumeAt = 0;
             state.manualUntil = 0;
             state.band = null;
@@ -349,11 +428,13 @@
             if (!state) return;
             const level = Math.max(minZoom, Math.min(maxZoom + 2,
                 Math.round(maxZoom - Math.log2(state.view.getResolution())) + delta));
-            DashboardLayout.setMapZoom(id, Math.round(level - baseZoom(state)));
+            state.forceFit = false;
             state.manualUntil = Date.now() + 12000;
             state.band = null;
+            DashboardLayout.setMapZoom(id, Math.round(level - baseZoom(state)));
             setZoom(state, level);
             follow(state);
+            scheduleResume(state);
         }
 
         return {
@@ -374,14 +455,19 @@
                 const state = views.get(overview);
                 if (!state || !fitGeometry) return;
                 state.tracking = true;
+                state.vehicleOnly = false;
+                state.forceFit = !state.opts.autoZoom;
+                clearTimeout(state.timer);
                 state.resumeAt = 0;
                 state.manualUntil = 0;
+                state.fitKey = null;
                 fit(state, state.map.getSize());
                 updateTrackLabel(state);
             },
             resize(id) {
                 const state = views.get(id);
                 if (!state) return;
+                applySettings(state);
                 state.map.updateSize();
                 follow(state);
             },

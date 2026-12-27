@@ -689,19 +689,25 @@
         <div class="col">
             <!-- 5. 내비게이션 -->
             <div class="panel" id="panel-nav">
-                <div class="panel-title">전체 경로 지도 <span id="map-version"></span></div>
-                <div class="map-actions">
+                <div class="panel-title">
+                    <span class="map-title">전체 경로 지도 <span id="map-version"></span></span>
+                    <div class="map-actions">
+                        <button id="map-resume" class="btn-settings" type="button" hidden>↺</button>
+                        <button id="nav-drawer-toggle" class="btn-settings map-search" type="button" title="목적지 검색" aria-label="목적지 검색" aria-expanded="false" aria-controls="nav-drawer"></button>
+                        <button id="map-more" class="btn-settings" type="button" title="지도 조작" aria-label="지도 조작" aria-expanded="false" aria-controls="map-menu">⋯</button>
+                    </div>
+                </div>
+                <div id="map-menu" class="map-menu" hidden>
                     <button id="map-track-btn" class="btn-settings" type="button" aria-pressed="true">차량 따라가기</button>
                     <button id="map-fit-btn" class="btn-settings" type="button">전체 경로</button>
-                    <button id="map-zoom-in" class="btn-settings" type="button" aria-label="지도 확대">+</button>
-                    <button id="map-zoom-out" class="btn-settings" type="button" aria-label="지도 축소">−</button>
+                    <button id="map-zoom-in" class="btn-settings" type="button" title="지도 확대" aria-label="지도 확대">+</button>
+                    <button id="map-zoom-out" class="btn-settings" type="button" title="지도 축소" aria-label="지도 축소">−</button>
                     <button id="map-clear-trail" class="btn-settings" type="button">궤적 초기화</button>
-                    <button id="nav-drawer-toggle" class="btn-settings" type="button" aria-expanded="false">목적지 검색</button>
                 </div>
                 <div id="nav-status-bar" class="nav-status-bar">
                     <span id="nav-dest-badge" class="nav-dest-badge">대기</span>
                     <span id="nav-dest-summary" class="nav-dest-summary">목적지 미설정</span>
-                    <button id="nav-cargo-return" class="btn-settings nav-cargo-return" type="button" hidden>화물 목적지 복귀</button>
+                    <button id="nav-cargo-return" class="btn-settings nav-cargo-return" type="button" title="화물 목적지 복귀" aria-label="화물 목적지 복귀" hidden>화물 복귀</button>
                 </div>
                 <div id="nav-turn-banner" class="nav-turn-banner" hidden>
                     <span id="nav-turn-icon" class="nav-turn-icon">↑</span>
@@ -777,16 +783,22 @@
             </div>
 
             <div class="panel" id="panel-nav-drive">
-                <div class="panel-title">주행 안내 지도</div>
-                <div class="map-actions">
+                <div class="panel-title">
+                    <span class="map-title">주행 안내 지도</span>
+                    <div class="map-actions">
+                        <button id="drive-resume" class="btn-settings" type="button" hidden>↺</button>
+                        <button id="drive-search" class="btn-settings map-search" type="button" title="목적지 검색" aria-label="목적지 검색" aria-expanded="false" aria-controls="nav-drawer"></button>
+                        <button id="drive-more" class="btn-settings" type="button" title="지도 조작" aria-label="지도 조작" aria-expanded="false" aria-controls="drive-menu">⋯</button>
+                    </div>
+                </div>
+                <div id="drive-menu" class="map-menu" hidden>
                     <button id="drive-track-btn" class="btn-settings" type="button" aria-pressed="true">차량 따라가기</button>
-                    <button id="drive-zoom-in" class="btn-settings" type="button" aria-label="지도 확대">+</button>
-                    <button id="drive-zoom-out" class="btn-settings" type="button" aria-label="지도 축소">−</button>
-                    <button id="drive-search" class="btn-settings" type="button" aria-expanded="false">목적지 검색</button>
+                    <button id="drive-zoom-in" class="btn-settings" type="button" title="지도 확대" aria-label="지도 확대">+</button>
+                    <button id="drive-zoom-out" class="btn-settings" type="button" title="지도 축소" aria-label="지도 축소">−</button>
                 </div>
                 <div class="nav-status-bar">
                     <span id="drive-destination" class="nav-dest-summary"></span>
-                    <button id="drive-cargo-return" class="btn-settings nav-cargo-return" type="button" hidden>화물 목적지 복귀</button>
+                    <button id="drive-cargo-return" class="btn-settings nav-cargo-return" type="button" title="화물 목적지 복귀" aria-label="화물 목적지 복귀" hidden>화물 복귀</button>
                 </div>
                 <div id="drive-map">
                     <div class="drive-turn" id="drive-turn" hidden><span></span><span></span><span></span></div>
@@ -970,6 +982,7 @@
                         <select id="layout-profile"></select>
                         <span id="layout-viewport" class="settings-badge"></span>
                     </div>
+                    <p class="journal-note">위젯 구성과 디자인은 프로필별로 공유됩니다. 위치와 크기는 화면 해상도별로 저장됩니다.</p>
                     <div class="settings-actions">
                         <button id="layout-new" type="button" class="btn-settings">새 프로필</button>
                         <button id="layout-rename" type="button" class="btn-settings">이름 변경</button>

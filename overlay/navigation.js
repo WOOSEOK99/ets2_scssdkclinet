@@ -1364,6 +1364,7 @@
     }
 
     function useSearchMap(id) {
+        if (id !== searchMap && !$('nav-drawer').hidden) toggleDrawer(searchMap, false);
         searchMap = id;
         const panel = $('panel-' + id);
         panel.append($('nav-drawer'), $('nav-click-bar'));
@@ -1372,6 +1373,7 @@
     function toggleDrawer(id, open) {
         const drawer = $('nav-drawer');
         if (open) {
+            closeMapMenus();
             if (searchMap !== id) $('nav-click-bar').hidden = true;
             useSearchMap(id);
         }
@@ -1382,7 +1384,15 @@
         if (!open) $('nav-click-bar').hidden = true;
     }
 
+    function closeMapMenus() {
+        for (const prefix of ['map', 'drive']) {
+            $(prefix + '-menu').hidden = true;
+            $(prefix + '-more').setAttribute('aria-expanded', 'false');
+        }
+    }
+
     function syncLayout() {
+        closeMapMenus();
         const overview = DashboardLayout.options('nav').visible;
         const driving = DashboardLayout.options('nav-drive').visible;
         const id = overview ? 'nav' : 'nav-drive';
@@ -1401,11 +1411,38 @@
 
     function init() {
         for (const [id, prefix, search] of [['nav', 'map', 'nav-drawer-toggle'], ['nav-drive', 'drive', 'drive-search']]) {
+            const menu = $(prefix + '-menu');
+            const more = $(prefix + '-more');
+            more.addEventListener('click', () => {
+                const open = menu.hidden;
+                closeMapMenus();
+                if (!open) return;
+                toggleDrawer(searchMap, false);
+                menu.hidden = false;
+                more.setAttribute('aria-expanded', 'true');
+            });
+            menu.addEventListener('click', event => {
+                if (!event.target.closest('button')) return;
+                closeMapMenus();
+                more.focus();
+            });
+            $(prefix + '-resume').addEventListener('click', () => maps?.track(id, true));
             $(prefix + '-track-btn').addEventListener('click', () => maps?.track(id));
             $(prefix + '-zoom-in').addEventListener('click', () => maps?.zoom(id, 1));
             $(prefix + '-zoom-out').addEventListener('click', () => maps?.zoom(id, -1));
             $(search).addEventListener('click', () => toggleDrawer(id, $('nav-drawer').hidden || searchMap !== id));
         }
+        document.addEventListener('pointerdown', event => {
+            if (!event.target.closest('.map-menu, #map-more, #drive-more')) closeMapMenus();
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key !== 'Escape') return;
+            const open = document.querySelector('.map-menu:not([hidden])');
+            if (open) {
+                closeMapMenus();
+                $(open.id.replace('-menu', '-more')).focus();
+            }
+        });
         $('nav-drawer-close').addEventListener('click', () => toggleDrawer(searchMap, false));
         $('map-fit-btn').addEventListener('click', () => maps?.fit());
         $('map-clear-trail').addEventListener('click', () => { segments = [[]]; nextPoint = 0; trailDirty = true; render(); });
@@ -1430,7 +1467,8 @@
             destination = { ...clickCandidate, source: 'manual' };
             guidanceUserPaused = false;
             toggleDrawer(searchMap, false);
-            maps?.track(searchMap, true);
+            maps?.track('nav', true);
+            maps?.track('nav-drive', true);
             drawPins();
             renderWaypointsList();
             updateNavStatusBar('ready');
@@ -1456,6 +1494,8 @@
 
         const returnToCargo = () => {
             if (!lastCargoMatch) return;
+            maps?.track('nav', true);
+            maps?.track('nav-drive', true);
             applyCargoDestination(lastCargoMatch, lastCargoKey || makeCargoKey(lastJob));
         };
         $('drive-cargo-return').addEventListener('click', returnToCargo);

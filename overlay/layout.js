@@ -39,7 +39,7 @@
     const modal = $('settings-modal');
     let state;
     let editing = false;
-    let viewport;
+    let viewport, columns, currentItems;
     let drag;
     let rendered;
     let rowStep, rowGap;
@@ -170,14 +170,37 @@
         return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
     }
 
-    function fit(items, first) {
+    function fit(items, cols, first, unplaced) {
         const settled = [];
         const sorted = items.filter(item => item.visible).sort((a, b) => a.y - b.y || a.x - b.x);
+        const displaced = [];
         if (first) settled.push(first);
         for (const item of sorted) {
             if (first && item.id === first.id) continue;
-            let collision;
-            while ((collision = settled.find(other => overlaps(item, other)))) item.y = collision.y + collision.h;
+            if (unplaced?.has(item.id) || settled.some(other => overlaps(item, other))) displaced.push(item);
+            else settled.push(item);
+        }
+        for (const item of displaced) {
+            // Keep unaffected panels in place. Use narrower slots before extending the grid.
+            let best, distance = Infinity;
+            const bottom = Math.max(0, ...settled.map(other => other.y + other.h));
+            const minWidth = Math.min(item.w, widgets.get(item.id).minW);
+            for (let w = item.w; w >= minWidth; w--) {
+                for (let y = 0; y <= bottom; y++) {
+                    const overflow = Math.max(0, y + item.h - bottom);
+                    const costY = Math.abs(y - item.y) + overflow * cols + (item.w - w) * 2;
+                    if (costY >= distance) continue;
+                    for (let x = 0; x <= cols - w; x++) {
+                        const cost = Math.abs(x - item.x) + costY;
+                        if (cost >= distance) continue;
+                        const candidate = { ...item, x, y, w };
+                        if (settled.some(other => overlaps(candidate, other))) continue;
+                        best = candidate;
+                        distance = cost;
+                    }
+                }
+            }
+            Object.assign(item, best);
             settled.push(item);
         }
         const positioned = new Map(settled.map(item => [item.id, item]));
@@ -198,23 +221,69 @@
         });
     }
 
+    function bucket(width, height) {
+        if (height >= width) return width >= 700 ? 'tabletPortrait' : 'portrait';
+        return width >= 1600 ? 'wide' : width >= 1000 ? 'landscape' : 'compact';
+    }
+
+    function layoutBucket(key) {
+        if (Object.hasOwn(sizes, key)) return key;
+        const match = /^(\d{1,5})x(\d{1,5})$/.exec(key);
+        if (match && +match[1] && +match[2]) return bucket(+match[1], +match[2]);
+    }
+
+    function sharedSettings({ x, y, w, h, ...settings }) {
+        return settings;
+    }
+
+    function geometry({ id, x, y, w, h }) {
+        return { id, x, y, w, h };
+    }
+
+    function sourceLayout(layouts, requested = viewport) {
+        const target = layoutBucket(requested);
+        if (layouts[requested]) return requested;
+        if (layouts[target]) return target;
+        const keys = Object.keys(layouts);
+        const [width, height] = requested.split('x').map(Number);
+        const distance = key => {
+            const [w, h] = key.split('x').map(Number);
+            if (!height || !h) return sizes[layoutBucket(key)] === sizes[target] ? 2 : 4;
+            return Math.abs(Math.log(w / width)) + Math.abs(Math.log(h / height))
+                + (layoutBucket(key) === target ? 0 : 2);
+        };
+        return keys.sort((a, b) => distance(a) - distance(b))[0];
+    }
+
     function sanitizeProfile(raw) {
         if (!raw || typeof raw.name !== 'string' || !raw.name.trim() || !raw.layouts || typeof raw.layouts !== 'object' || Array.isArray(raw.layouts)) return null;
         const kind = ['default', 'instruments', 'navigation'].includes(raw.kind) ? raw.kind : 'default';
         const layouts = {};
-        for (const [key, cols] of Object.entries(sizes)) {
-            if (!Array.isArray(raw.layouts?.[key])) continue;
+        for (const [key, list] of Object.entries(raw.layouts)) {
+            const cols = sizes[layoutBucket(key)];
+            if (!cols || !Array.isArray(list)) continue;
             const ids = new Set();
             const items = [];
-            for (const item of raw.layouts[key].slice(0, widgets.size * 2)) {
+            for (const item of list.slice(0, widgets.size * 2)) {
                 if (!item || !widgets.has(item.id) || ids.has(item.id)) continue;
                 ids.add(item.id);
                 items.push(bounds(item, widgets.get(item.id), cols));
             }
-            layouts[key] = fit(items);
+            layouts[key] = items;
         }
         const disabled = Array.isArray(raw.disabled) ? raw.disabled.filter(v => typeof v === 'string').slice(0, 30) : [];
-        return { name: raw.name.trim().slice(0, 60), kind, layouts, disabled };
+        // An empty saved layout is intentional. Never merge membership across old buckets.
+        const settings = Array.isArray(raw.widgets) ? raw.widgets
+            : layouts[sourceLayout(layouts)] ?? defaultLayout(kind, columns);
+        const shared = new Map();
+        for (const item of settings.slice(0, widgets.size * 2)) {
+            if (!item || !widgets.has(item.id) || shared.has(item.id)) continue;
+            shared.set(item.id, sharedSettings(bounds(item, widgets.get(item.id), columns)));
+        }
+        for (const key of Object.keys(layouts)) {
+            layouts[key] = layouts[key].filter(item => shared.has(item.id)).map(geometry);
+        }
+        return { name: raw.name.trim().slice(0, 60), kind, layouts, disabled, widgets: [...shared.values()] };
     }
 
     function readStorage(key) {
@@ -227,7 +296,9 @@
             ? saved.profiles.slice(0, 30).map(sanitizeProfile).filter(Boolean) : [];
         if (profiles.length) {
             const active = Number.isInteger(saved.active) && saved.active >= 0 && saved.active < profiles.length ? saved.active : 0;
-            return { version: 1, active, profiles };
+            const result = { version: 1, active, profiles };
+            if (profiles.length === saved.profiles.length && saved.profiles.some(entry => !entry.widgets)) save(result);
+            return result;
         }
         const migrated = readStorage('dashboard_pro_settings');
         const first = { name: '기본 대시보드', kind: 'default', layouts: {}, disabled: [] };
@@ -237,18 +308,40 @@
         }
         return { version: 1, active: 0, profiles: [first,
             { name: '계기판', kind: 'instruments', layouts: {}, disabled: [] },
-            { name: '내비게이션', kind: 'navigation', layouts: {}, disabled: [] }] };
+            { name: '내비게이션', kind: 'navigation', layouts: {}, disabled: [] }].map(sanitizeProfile) };
     }
 
-    function save() {
-        try { localStorage.setItem(storageKey, JSON.stringify(state)); }
+    function save(value = state) {
+        try { localStorage.setItem(storageKey, JSON.stringify(value)); }
         catch { $('layout-message').textContent = '브라우저에 레이아웃을 저장할 수 없습니다. JSON으로 내보낼 수 있습니다.'; }
     }
 
     const profile = () => state.profiles[state.active];
-    function items() {
-        const current = profile();
-        return current.layouts[viewport] ||= defaultLayout(current.kind, sizes[viewport]);
+    const items = () => currentItems;
+
+    function arrange(current, key, cols) {
+        const source = sourceLayout(current.layouts, key);
+        const from = sizes[layoutBucket(source)];
+        const saved = new Map((current.layouts[source] || []).map(item => [item.id, item]));
+        const defaults = new Map(defaultLayout(current.kind, cols).map(item => [item.id, geometry(item)]));
+        const layout = [];
+        const unplaced = new Set();
+        let bottom = 0;
+        for (const settings of current.widgets) {
+            const { id } = settings;
+            let rect = saved.get(id);
+            if (rect && from !== cols) {
+                const x = Math.round(rect.x * cols / from);
+                const w = Math.round((rect.x + rect.w) * cols / from) - x;
+                rect = { ...rect, x, w };
+            }
+            if (!rect && (source || !defaults.has(id))) unplaced.add(id);
+            rect ||= defaults.get(id) || { x: 0, y: bottom };
+            const item = bounds({ ...settings, ...rect }, widgets.get(id), cols);
+            if (item.visible) bottom = Math.max(bottom, item.y + item.h);
+            layout.push(item);
+        }
+        return fit(layout, cols, null, unplaced);
     }
 
     // Keep temporary space for long readings out of saved profiles.
@@ -256,7 +349,14 @@
         const expanded = rendered.some(item => widgets.get(item.id).extraRows);
         const layout = expanded ? fit(rendered.map(item => ({
             ...item, h: item.h + widgets.get(item.id).extraRows
-        }))) : rendered;
+        })), columns) : rendered;
+        const rows = Math.max(1, ...layout.filter(item => item.visible).map(item => item.y + item.h));
+        rowGap = Math.max(3, Math.min(10, Math.round(grid.clientHeight / rows / 10)));
+        grid.style.rowGap = rowGap + 'px';
+        const height = Math.max(30, (grid.clientHeight + rowGap) / rows - rowGap);
+        grid.style.setProperty('--widget-row', height + 'px');
+        const baseRows = Math.max(1, ...rendered.filter(item => item.visible).map(item => item.y + item.h));
+        rowStep = Math.max(30 + rowGap, (grid.clientHeight + rowGap) / baseRows);
         for (const item of layout) {
             widgets.get(item.id).panel.style.gridRow = (item.y + 1) + ' / span ' + item.h;
         }
@@ -279,7 +379,7 @@
                 content.style.setProperty('--fit-size', size + 'px');
             }
         }
-        const extraRows = Math.max(0, Math.ceil((content.offsetHeight - available) / rowStep));
+        const extraRows = Math.max(0, Math.ceil((content.offsetHeight - available) / (30 + rowGap)));
         if (widget.extraRows === extraRows) return;
         widget.extraRows = extraRows;
         positionWidgets();
@@ -288,11 +388,7 @@
     function paint(layout = items()) {
         rendered = layout;
         const byId = new Map(layout.map(item => [item.id, item]));
-        grid.style.setProperty('--widget-columns', sizes[viewport]);
-        grid.style.setProperty('--widget-row', Math.max(37, Math.min(75, Math.floor((window.innerHeight - 166) / 10))) + 'px');
-        const style = getComputedStyle(grid);
-        rowGap = parseFloat(style.rowGap);
-        rowStep = parseFloat(style.gridAutoRows) + rowGap;
+        grid.style.setProperty('--widget-columns', columns);
         for (const [id, widget] of widgets) {
             const item = byId.get(id);
             const panel = widget.panel;
@@ -335,20 +431,29 @@
     }
 
     function commitLayout(layout) {
-        profile().layouts[viewport] = layout;
+        const current = profile();
+        currentItems = layout;
+        current.widgets = layout.map(sharedSettings);
+        const ids = new Set(layout.map(item => item.id));
+        for (const key of Object.keys(current.layouts)) {
+            current.layouts[key] = current.layouts[key].filter(item => ids.has(item.id));
+        }
+        current.layouts[viewport] = layout.map(geometry);
         paint();
         save();
     }
 
     function refreshViewport() {
         const width = document.documentElement.clientWidth;
-        const portrait = matchMedia('(orientation: portrait)').matches;
-        const bucket = portrait ? (width >= 700 ? 'tabletPortrait' : 'portrait')
-            : width >= 1600 ? 'wide' : width >= 1000 ? 'landscape' : 'compact';
-        if (bucket !== viewport) {
+        const height = document.documentElement.clientHeight;
+        const key = width + 'x' + height;
+        if (key !== viewport) {
             drag = null;
-            viewport = bucket;
-            renderSettings();
+            viewport = key;
+            columns = sizes[bucket(width, height)];
+            if (!state) state = load();
+            currentItems = arrange(profile(), viewport, columns);
+            $('layout-viewport').textContent = viewport;
         }
         paint();
     }
@@ -357,7 +462,7 @@
         const changed = layout.map(item => ({ ...item }));
         const index = changed.findIndex(item => item.id === id);
         const item = changed[index];
-        const cols = sizes[viewport];
+        const cols = columns;
         if (resize) {
             item.w = Math.min(cols - item.x, item.w + dx);
             item.h += dy;
@@ -366,12 +471,12 @@
             item.y += dy;
         }
         changed[index] = bounds(item, widgets.get(id), cols);
-        return fit(changed, changed[index]);
+        return fit(changed, cols, changed[index]);
     }
 
     function startDrag(event, id, resize) {
         if (!editing || drag || event.button !== 0) return;
-        const cols = sizes[viewport];
+        const cols = columns;
         const style = getComputedStyle(grid);
         const gap = parseFloat(style.columnGap);
         drag = { id, resize, pointer: event.pointerId, x: event.clientX, y: event.clientY, scroll: grid.scrollTop,
@@ -413,7 +518,7 @@
 
     function changeWidget(id, change) {
         const list = items().map(item => item.id === id ? { ...item, ...change } : item);
-        commitLayout(fit(list));
+        commitLayout(fit(list, columns));
     }
 
     function toggleControl(label, checked, handler) {
@@ -731,8 +836,7 @@
         const profiles = $('layout-profile');
         profiles.replaceChildren(...state.profiles.map((entry, i) => new Option(entry.name, i)));
         profiles.value = state.active;
-        const names = { wide: '대형 화면', landscape: '데스크톱 가로', compact: '태블릿·휴대폰 가로', tabletPortrait: '대형 세로', portrait: '소형 세로' };
-        $('layout-viewport').textContent = names[viewport];
+        $('layout-viewport').textContent = viewport;
         const current = items();
         const byId = new Map(current.map(entry => [entry.id, entry]));
         if (openDesignId && !byId.has(openDesignId)) openDesignId = null;
@@ -759,9 +863,10 @@
                 row.append(element('strong', widget.title));
                 if (!item) {
                     row.append(action('추가', () => {
-                        const cols = sizes[viewport];
+                        const cols = columns;
                         const y = Math.max(0, ...items().filter(entry => entry.visible).map(entry => entry.y + entry.h));
-                        commitLayout([...items(), bounds({ id, x: 0, y, w: widget.minW, h: widget.minH }, widget, cols)]);
+                        const added = bounds({ id, x: 0, y, w: widget.minW, h: widget.minH }, widget, cols);
+                        commitLayout(fit([...items(), added], cols, null, new Set([id])));
                         renderSettings();
                     }));
                     wrap.append(row);
@@ -828,7 +933,7 @@
         if (state.profiles.length >= 30) { $('layout-message').textContent = '프로필은 최대 30개까지 저장할 수 있습니다.'; return; }
         const name = prompt('프로필 이름', copy ? profile().name + ' 복사' : '새 레이아웃')?.trim();
         if (!name) return;
-        const entry = copy ? sanitizeProfile({ ...profile(), name }) : { name: name.slice(0, 60), kind: 'default', layouts: {}, disabled: [] };
+        const entry = sanitizeProfile(copy ? { ...profile(), name } : { name, kind: 'default', layouts: {}, disabled: [] });
         state.profiles.push(entry);
         selectProfile(state.profiles.length - 1);
     }
@@ -836,13 +941,21 @@
     function selectProfile(index) {
         drag = null;
         state.active = index;
+        currentItems = arrange(profile(), viewport, columns);
         paint();
         renderSettings();
         save();
     }
 
     function download() {
-        const url = URL.createObjectURL(new Blob([JSON.stringify({ version: 1, profile: profile() }, null, 2)], { type: 'application/json' }));
+        const current = profile();
+        const layouts = {};
+        // Keep the full widget entries expected by version 1 readers.
+        for (const key of new Set([...Object.keys(current.layouts), viewport, ...Object.keys(sizes)])) {
+            layouts[key] = key === viewport ? items() : arrange(current, key, sizes[layoutBucket(key)]);
+        }
+        const data = { version: 1, profile: { ...current, layouts } };
+        const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
         const link = element('a');
         link.href = url;
         link.download = 'ets-dashboard-layout.json';
@@ -911,9 +1024,9 @@
             });
         }
         document.addEventListener('fullscreenchange', syncFullscreenButton);
-        state = load();
         refreshViewport();
         window.addEventListener('resize', refreshViewport);
+        new ResizeObserver(() => positionWidgets()).observe(grid);
         $('layout-open').addEventListener('click', () => openSettings(activeTab));
         $('layout-close').addEventListener('click', () => modal.close());
         modal.addEventListener('close', () => {
@@ -940,15 +1053,15 @@
             }
         });
         $('layout-reset').addEventListener('click', () => {
-            if (confirm('현재 화면 크기의 기본 배치를 복원할까요?')) {
-                commitLayout(defaultLayout(profile().kind, sizes[viewport]));
+            if (confirm('현재 해상도의 위젯 위치와 크기를 기본값으로 복원할까요?')) {
+                commitLayout(arrange({ ...profile(), layouts: {} }, viewport, columns));
                 renderSettings();
             }
         });
         $('layout-reset-design').addEventListener('click', () => {
-            if (confirm('현재 화면 크기의 모든 위젯 디자인을 기본값으로 복원할까요? (배치와 크기는 유지됩니다)')) {
+            if (confirm('현재 프로필의 모든 위젯 디자인을 기본값으로 복원할까요? (배치와 크기는 유지됩니다)')) {
                 const reset = items().map(item => ({ ...item, ...defaultDesign(item.id, widgets.get(item.id)) }));
-                commitLayout(fit(reset));
+                commitLayout(reset);
                 renderSettings();
             }
         });

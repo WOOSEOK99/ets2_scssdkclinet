@@ -122,7 +122,7 @@
             const dist = window.NavGuidance ? window.NavGuidance.formatDist(g.nextManeuverDistM) : '—';
             if (g.nextManeuver) return [`${icon} ${g.nextManeuver.label} (${dist})`];
             return [`목적지까지 ${window.NavGuidance ? window.NavGuidance.formatDist(g.remainingM) : '—'}`];
-        }, { minW: 3, minH: 2 });
+        }, { minW: 2, minH: 2 });
         metric('nav-eta', '자체 경로 도착 예정', ['남은 시간', '게임 시각 추정', 'GPS 대비'], d => {
             const g = lastGuidance;
             if (!g || g.status === 'idle' || !Number.isFinite(g.remainingSec)) return [];
@@ -134,7 +134,7 @@
                 delta = diffMin === 0 ? '동일' : (diffMin > 0 ? `+${diffMin}분` : `${diffMin}분`);
             }
             return [duration(min), gameTime(d.clock?.minutes + min), delta];
-        }, { minW: 3, minH: 2 });
+        }, { minW: 2, minH: 2 });
         metric('nav-route', '경로 정보', ['상태', '목적지', '자체 남은 거리', '페리 / 열차'], () => {
             const g = lastGuidance;
             if (!g || g.status === 'idle') return ['대기', '—', '—', '—'];
@@ -148,7 +148,7 @@
             const distText = window.NavGuidance ? window.NavGuidance.formatDist(g.remainingM) : '—';
             const transfer = `페리 ${g.ferryCount || 0} · 열차 ${g.trainCount || 0}`;
             return [statusText, g.destinationLabel || '—', distText, transfer];
-        }, { minW: 3, minH: 2 });
+        }, { minW: 2, minH: 2 });
         window.DashboardJournal?.register(add);
     }
 

@@ -27,6 +27,118 @@ async function wait(test, message) {
     throw Error(message);
 }
 
+async function resize(call, evaluate, width, height) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await wait(() => evaluate(`innerWidth === ${width} && innerHeight === ${height} &&
+        document.getElementById('layout-viewport').textContent === '${width}x${height}'`), 'Viewport did not update');
+    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))');
+}
+
+async function checkViewports(evaluate, call) {
+    for (const [width, height] of [[1920, 1080], [1600, 900], [1366, 768], [1440, 900]]) {
+        await resize(call, evaluate, width, height);
+        const result = await evaluate(`(() => {
+            const grid = document.querySelector('.dashboard-grid');
+            const area = grid.getBoundingClientRect();
+            const panels = [...grid.querySelectorAll('.widget:not(.hidden)')];
+            const boxes = panels.map(panel => panel.getBoundingClientRect());
+            const issues = panels.filter((panel, i) => {
+                const a = boxes[i];
+                return a.left < area.left || a.right > area.right + 1 || a.top < area.top ||
+                    a.bottom > area.bottom + 1 || panel.scrollHeight > panel.clientHeight + 1 ||
+                    boxes.slice(i+1).some(b => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom);
+            }).map(panel => panel.id);
+            const state = DashboardNavigation.getState();
+            return { issues, overflow: grid.scrollHeight - grid.clientHeight, maps: grid.querySelectorAll('.ol-viewport').length,
+                tracking: state.guidanceActive && state.driving?.tracking && state.tracking,
+                calls: dualFixture.routeCalls.length,
+                controls: [...grid.querySelectorAll('.panel-title .map-actions button:not([hidden])')].map(btn => btn.id) };
+        })()`);
+        assert.deepEqual(result.issues, [], JSON.stringify(result));
+        assert.ok(result.overflow <= 1, JSON.stringify(result));
+        assert.equal(result.maps, 2);
+        assert.equal(result.tracking, true);
+        assert.equal(result.calls, 1);
+        assert.deepEqual(result.controls, ['nav-drawer-toggle', 'map-more', 'drive-search', 'drive-more']);
+    }
+}
+
+async function checkProfileMigration(evaluate, call) {
+    await call('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await resize(call, evaluate, 1920, 1080);
+    const reload = async () => {
+        const time = await evaluate('performance.timeOrigin');
+        await call('Page.reload');
+        await wait(() => evaluate(`performance.timeOrigin !== ${time} && window.testFrame &&
+            DashboardLayout.options('nav-drive').visible`), 'Shared profile did not restore');
+    };
+    await evaluate(`(() => {
+        const profile = { name: 'Legacy', kind: 'navigation', disabled: ['speed'], layouts: {
+            wide: [
+                { id: 'nav', x: 0, y: 0, w: 6, h: 10, color: '#abcdef', navGpsSize: 17 },
+                { id: 'nav-drive', x: 6, y: 0, w: 6, h: 10, routeWidth: 8, mapZoom: -1, heading: false },
+                { id: 'limit', x: 0, y: 10, w: 2, h: 2, visible: false }
+            ],
+            landscape: [
+                { id: 'nav', x: 0, y: 0, w: 4, h: 8, color: '#ffffff' },
+                { id: 'speed', x: 4, y: 0, w: 2, h: 2 }
+            ]
+        }};
+        localStorage.setItem('ets-dashboard-layout-v1', JSON.stringify({version: 1, active: 0, profiles: [profile]}));
+    })()`);
+    await reload();
+    await resize(call, evaluate, 1366, 768);
+    const get = id => evaluate(`DashboardLayout.options('${id}')`);
+    assert.equal((await get('nav')).w, 4);
+    assert.equal((await get('nav')).color, '#abcdef');
+    assert.equal((await get('nav-drive')).routeWidth, 8);
+    assert.equal((await get('nav-drive')).heading, false);
+    assert.equal((await get('limit')).visible, false);
+    assert.deepEqual(await get('speed'), {});
+    await evaluate(`(() => {
+        DashboardLayout.openSettings('widgets');
+        const row = id => document.querySelector('[data-widget-id="' + id + '"]');
+        row('limit').querySelector('input[type=checkbox]').click();
+        row('speed').querySelector('button').click();
+        document.getElementById('layout-edit').click();
+        document.querySelector('#panel-nav .widget-resize').dispatchEvent(new KeyboardEvent('keydown', { key:'ArrowRight' }));
+        document.getElementById('layout-drive').click();
+        DashboardLayout.setMapZoom('nav-drive', 1);
+    })()`);
+    assert.equal((await get('nav')).w, 5);
+    await resize(call, evaluate, 1920, 1080);
+    assert.equal((await get('nav')).w, 6);
+    assert.equal((await get('nav-drive')).mapZoom, 1);
+    assert.equal((await get('speed')).visible, true);
+    assert.equal((await get('limit')).visible, true);
+    await evaluate(`(() => {
+        DashboardLayout.openSettings('widgets');
+        document.querySelector('[data-widget-id="speed"] .widget-setting button:last-of-type').click();
+        document.getElementById('layout-close').click();
+    })()`);
+    await reload();
+    await resize(call, evaluate, 1366, 768);
+    assert.equal((await get('nav')).w, 5);
+    assert.equal((await get('nav-drive')).mapZoom, 1);
+    assert.deepEqual(await get('speed'), {});
+    assert.equal(await evaluate("DashboardLayout.warningEnabled('speed')"), false);
+    await evaluate(`(() => {
+        window.confirm = () => true;
+        DashboardLayout.openSettings('profile');
+        document.getElementById('layout-reset').click();
+    })()`);
+    assert.equal((await get('nav')).w, 5);
+    assert.equal((await get('nav-drive')).mapZoom, 1);
+    assert.deepEqual(await get('speed'), {});
+    await evaluate("document.getElementById('layout-reset-design').click()");
+    assert.equal((await get('nav-drive')).mapZoom, 0);
+    assert.equal((await get('nav-drive')).heading, true);
+    await resize(call, evaluate, 1920, 1080);
+    assert.equal((await get('nav')).w, 6);
+    assert.equal((await get('nav-drive')).mapZoom, 0);
+    console.log('PASS: legacy profiles, shared settings and membership, per-resolution geometry, reload.');
+}
+
 async function checkMapWidgets(evaluate, call) {
     await evaluate(`(() => {
         const $ = id => document.getElementById(id);
@@ -63,10 +175,66 @@ async function checkMapWidgets(evaluate, call) {
     assert.ok(Math.abs(pickup.drive.pixel[1] / pickup.drive.size[1] - 0.74) < 0.02);
     assert.match(pickup.turn, /우회전/);
     assert.ok(pickup.overflow.every(value => value <= 1), JSON.stringify(pickup.overflow));
+    await checkViewports(evaluate, call);
+    const point = await evaluate(`(() => {
+        const r = document.getElementById('ets2map').getBoundingClientRect();
+        return {x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2)};
+    })()`);
+    await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
+    await call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point, x: point.x + 50, buttons: 1 });
+    await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, x: point.x + 50, button: 'left', clickCount: 1 });
+    await wait(() => evaluate("!document.getElementById('map-resume').hidden"), 'Overview pan did not expose return');
+    assert.equal(await evaluate("document.getElementById('map-resume').title"), '전체 경로 복귀');
+    await evaluate(`(() => {
+        const now = Date.now;
+        try {
+            Date.now = () => now() + 6100;
+            updateUI(mapFrame);
+        } finally { Date.now = now; }
+    })()`);
+    assert.equal(await evaluate("DashboardNavigation.getState().zoom"), pickup.zoom);
+    await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+    const pinch = (type, distance) => call('Input.dispatchTouchEvent', {
+        type, touchPoints: type === 'touchEnd' ? [] : [-1, 1].map((dir, id) => ({ x: point.x + dir * distance, y: point.y, id }))
+    });
+    await pinch('touchStart', 24);
+    await pinch('touchMove', 48);
+    await pinch('touchMove', 96);
+    await pinch('touchEnd');
+    await wait(() => evaluate("DashboardNavigation.getState().zoom > " + pickup.zoom), 'Pinch zoom failed');
+    await call('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await evaluate("document.getElementById('map-resume').click()");
+    assert.equal(await evaluate("DashboardNavigation.getState().zoom"), pickup.zoom);
+    const { windowId } = await call('Browser.getWindowForTarget');
+    await call('Emulation.clearDeviceMetricsOverride');
+    await call('Browser.setWindowBounds', { windowId, bounds: { windowState: 'fullscreen' } });
+    await wait(async () => (await call('Browser.getWindowBounds', { windowId })).bounds.windowState === 'fullscreen', 'Fullscreen failed');
+    assert.equal(await evaluate("DashboardNavigation.getState().guidanceActive"), true);
+    await call('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+    await resize(call, evaluate, 1440, 900);
+    assert.equal(await evaluate("document.querySelectorAll('.ol-viewport').length"), 2);
+    assert.equal(await evaluate("dualFixture.routeCalls.length"), 1);
+    await evaluate("document.getElementById('map-more').click(); document.getElementById('map-track-btn').click()");
+    assert.equal(await evaluate("document.getElementById('map-resume').hidden"), false);
+    await evaluate("document.getElementById('map-more').click(); document.getElementById('map-fit-btn').click()");
+    assert.equal(await evaluate("document.getElementById('map-resume').hidden"), true);
+    assert.equal(await evaluate("DashboardNavigation.getState().zoom"), pickup.zoom);
+    await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
+    await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
+    await wait(() => evaluate("!document.getElementById('nav-click-bar').hidden"), 'Map click did not offer a destination');
+    await evaluate("document.getElementById('nav-click-close').click()");
+    assert.equal(await evaluate("document.getElementById('map-resume').hidden"), true);
+    await call('Input.dispatchMouseEvent', { type: 'mouseWheel', ...point, deltaY: -120, deltaX: 0 });
+    await wait(() => evaluate("DashboardNavigation.getState().zoom > " + pickup.zoom), 'Wheel zoom failed');
+    await evaluate("document.getElementById('map-resume').click()");
+    assert.equal(await evaluate("DashboardNavigation.getState().zoom"), pickup.zoom);
     await evaluate("mapFrame.truck.position.x = 940; updateUI(mapFrame)");
     assert.equal(await evaluate("DashboardNavigation.getState().driving.zoom"), pickup.drive.zoom + 2);
     await evaluate("mapFrame.truck.position.x = 100; updateUI(mapFrame)");
+    await evaluate("document.getElementById('drive-more').click()");
+    assert.equal(await evaluate("document.getElementById('drive-menu').hidden"), false);
     await evaluate("document.getElementById('drive-zoom-in').click()");
+    assert.equal(await evaluate("document.getElementById('drive-menu').hidden"), true);
     assert.equal(await evaluate("DashboardNavigation.getState().zoom"), pickup.zoom);
     await evaluate("mapFrame.job.cargoLoaded = true; updateUI(mapFrame)");
     await wait(() => evaluate("DashboardNavigation.getState().guidanceActive && DashboardNavigation.getState().destination.label.includes('Hamburg')"), 'Delivery guidance failed');
@@ -115,15 +283,20 @@ async function checkMapWidgets(evaluate, call) {
     assert.equal(await evaluate("DashboardLayout.options('nav-drive').routeWidth"), 9);
     assert.equal(await evaluate("DashboardNavigation.getState().driving.rotation"), 0);
     assert.equal(await evaluate("DashboardLayout.options('nav').routeWidth"), 5);
-    const original = await evaluate("DashboardNavigation.getState().driving.size");
     await evaluate("document.getElementById('layout-open').click(); document.getElementById('layout-edit').click(); document.querySelector('#panel-nav-drive .widget-resize').focus()");
+    await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 });
+    await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 });
+    const original = await evaluate("DashboardNavigation.getState().driving.size");
     for (const key of ['ArrowRight', 'ArrowDown']) {
         await call('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: key === 'ArrowRight' ? 39 : 40 });
         await call('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: key === 'ArrowRight' ? 39 : 40 });
     }
     await evaluate("document.getElementById('layout-drive').click()");
     await wait(() => evaluate("DashboardNavigation.getState().driving.size[0] > " + original[0]), 'Driving widget width failed');
-    assert.ok(await evaluate("DashboardNavigation.getState().driving.size[1] > " + original[1]));
+    assert.ok(await evaluate("DashboardNavigation.getState().driving.size[1] > " + original[1]), JSON.stringify(await evaluate(`({
+        original: ${JSON.stringify(original)}, current: DashboardNavigation.getState().driving.size,
+        panels: [...document.querySelectorAll('.widget:not(.hidden)')].map(panel => [panel.id, panel.style.gridRow, panel.clientHeight, panel.scrollHeight])
+    })`)));
     assert.equal(await evaluate("DashboardLayout.options('nav-drive').mapZoom"), 1);
     assert.equal(await evaluate("DashboardLayout.options('nav').mapZoom"), 0);
     await call('Performance.enable');
@@ -492,7 +665,7 @@ async function test() {
     if (isNomap) {
         await wait(() => evaluate("document.getElementById('map-version').textContent === 'ATS · 지도 미생성'"), 'ATS nomap version text did not render');
         assert.match(await evaluate("document.getElementById('map-availability').textContent"), /ATS 지도 데이터가 없습니다/);
-        assert.equal(await evaluate("document.getElementById('nav-drawer-toggle').textContent"), '목적지 검색');
+        assert.equal(await evaluate("document.getElementById('nav-drawer-toggle').title"), '목적지 검색');
         assert.equal(await evaluate("document.getElementById('map-track-btn').textContent"), '차량 따라가기');
         assert.equal(await evaluate("document.getElementById('nav-auto-cargo').checked"), true);
         await evaluate("document.getElementById('nav-drawer-toggle').click();");
@@ -539,7 +712,7 @@ async function test() {
         // Verify HEAD's design reset button & design panel remain intact
         assert.ok(await evaluate("!!document.getElementById('layout-reset-design')"));
         // Verify zoom clamping & tracking toggle labels
-        assert.equal(await evaluate("document.getElementById('nav-drawer-toggle').textContent"), '목적지 검색');
+        assert.equal(await evaluate("document.getElementById('nav-drawer-toggle').title"), '목적지 검색');
         assert.equal(await evaluate("document.getElementById('nav-auto-cargo').checked"), true);
         await evaluate("document.getElementById('map-zoom-in').click(); document.getElementById('map-track-btn').click();");
         assert.equal(await evaluate("document.getElementById('map-track-btn').textContent"), '따라가기 해제');
@@ -843,7 +1016,7 @@ async function test() {
     await call('Emulation.setDeviceMetricsOverride', { width: 412, height: 860, deviceScaleFactor: 1, mobile: true,
         screenOrientation: { angle: 0, type: 'portraitPrimary' } });
     await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
-    await wait(() => evaluate("DashboardLayout.options('cluster').w === 4 && DashboardLayout.options('speed').visible !== true"), 'Separate portrait layout did not apply');
+    await wait(() => evaluate("DashboardLayout.options('cluster').w === 4 && DashboardLayout.options('speed').visible"), 'Portrait layout lost shared widgets');
     const bounds = await evaluate("document.getElementById('layout-open').click(); document.getElementById('layout-edit').click();" +
         "(() => { const r = document.querySelector('#panel-cluster .widget-move').getBoundingClientRect(); return {x: Math.round(r.x+r.width/2), y: Math.round(r.y+r.height/2)}; })();");
     await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [bounds] });
@@ -854,6 +1027,7 @@ async function test() {
     await wait(() => evaluate("document.querySelector('.journal-dialog').textContent.includes('Hamburg')"), 'Journal did not render trips');
     await evaluate("[...document.querySelectorAll('.journal-dialog button')].find(b => b.textContent === '상세').click();");
     await wait(() => evaluate("document.querySelector('.journal-dialog').textContent.includes('관측 거리')"), 'Journal detail did not load');
+    await checkProfileMigration(evaluate, call);
     await call('Page.addScriptToEvaluateOnNewDocument', { source: "const netFetch = window.fetch; window.fetch = (url, ...args) => url === '/api/access' ? Promise.resolve(Response.json({urls:['http://192.168.1.23:25555/'],warnings:[]})) : netFetch(url, ...args);" });
     await call('Page.navigate', { url: base + '/connect.html' });
     await wait(() => evaluate("!!document.querySelector('.qr canvas')"), 'QR image did not render');
