@@ -691,16 +691,21 @@
             <div class="panel" id="panel-nav">
                 <div class="panel-title">내비게이션 <span id="map-version"></span></div>
                 <div class="map-actions">
-                    <button id="map-track-btn" class="btn-settings" type="button" aria-pressed="true">추적 중</button>
+                    <button id="map-track-btn" class="btn-settings" type="button" aria-pressed="true">차량 따라가기</button>
                     <button id="map-zoom-in" class="btn-settings" type="button" aria-label="지도 확대">+</button>
                     <button id="map-zoom-out" class="btn-settings" type="button" aria-label="지도 축소">−</button>
                     <button id="map-clear-trail" class="btn-settings" type="button">궤적 초기화</button>
-                    <button id="nav-drawer-toggle" class="btn-settings" type="button" aria-expanded="false">검색·경로</button>
+                    <button id="nav-drawer-toggle" class="btn-settings" type="button" aria-expanded="false">목적지 검색</button>
                     <select id="nav-route-mode" class="btn-settings" aria-label="경로 옵션">
                         <option value="highway">고속도로 우선</option>
                         <option value="shortest">최단거리</option>
                     </select>
-                    <button id="nav-guide-toggle" class="btn-settings" type="button" disabled>안내 시작</button>
+                    <button id="nav-guide-toggle" class="btn-settings" type="button" disabled>안내 대기</button>
+                </div>
+                <div id="nav-status-bar" class="nav-status-bar">
+                    <span id="nav-dest-badge" class="nav-dest-badge">대기</span>
+                    <span id="nav-dest-summary" class="nav-dest-summary">목적지 미설정</span>
+                    <button id="nav-cargo-return" class="btn-settings nav-cargo-return" type="button" hidden>화물 목적지 복귀</button>
                 </div>
                 <div id="nav-turn-banner" class="nav-turn-banner" hidden>
                     <span id="nav-turn-icon" class="nav-turn-icon">↑</span>
@@ -714,7 +719,7 @@
                             <span id="nav-cargo-label">화물 목적지</span>
                             <button id="nav-cargo-go" class="btn-settings" type="button">목적지 설정</button>
                         </div>
-                        <label class="nav-inline-check"><input type="checkbox" id="nav-auto-cargo"> 화물 목적지 자동 경로 설정</label>
+                        <label class="nav-inline-check"><input type="checkbox" id="nav-auto-cargo" checked> 화물 목적지 자동 경로 설정</label>
                     </div>
                     <div class="nav-search-row">
                         <input id="nav-search-input" type="search" placeholder="도시, 국가, 회사, 시설 검색…" autocomplete="off">

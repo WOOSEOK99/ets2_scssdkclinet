@@ -224,3 +224,84 @@
 - **확장 맵 DLC / 지도 MOD**: 현재 기본 맵(`dlc_*.scs` 96개 중 맵 확장 DLC 없음) 기준 검증 완료. 향후 `mod\` 자동 스캔 및 로드 순서 UI 확장 시 `TsMapper(gameDir, mods)`의 두 번째 인자를 연결하면 됨.
 - **NAV 6~7**: 차선 안내·음성 안내 구현은 미착수(6절 기술 조사 완료).
 - **최종 구현 커밋 SHA**: `git rev-parse HEAD`로 확인.
+
+---
+
+## 12. 실주행 로그(`session_20261226_222003_9bea7f.jsonl`) 기반 안정화 및 사용성 개선
+
+> 원본 로그 파일(`D:\session_20261226_222003_9bea7f.jsonl`, 총 3,173개 기록 / `drive` 2,823개)은 Git 커밋에서 제외함.
+
+### 12.1 실주행 오류 원인 분석
+
+1. **화물 자동 연동 기본 OFF 및 타 도시 오매칭 위험**:
+   - `#nav-auto-cargo` 기본값이 꺼져 있었고, `overlay/nav-poi.js`의 `matchCargoDestination`이 도시 불일치 시 다른 도시의 동일 회사(출발지 최근접)로 매칭하는 결함이 있었음.
+   - `cities.json`의 도시 ID(`Frankfurt am Main`, `Nürnberg`, `München`, `Köln`)와 SDK `cityId`(`frankfurt`, `nurnberg`, `muenchen`, `koeln`) 간 표기 차이를 고려하지 못했음.
+2. **노드 단위 스냅 및 고속도로 역방향 유턴 경로**:
+   - Magdeburg 출발 좌표 `(2530.13, -8768.6)`는 엣지 `3063→3064` 위 **17.3 m** 지점이었으나, 기존 `RoadRouter.SnapToNode`가 81.4 m 앞 노드 `3064`만 스냅해 안내 시작 즉시 `lateralErrorM = 81.4 m`(> 75 m) 오프루트가 발생함.
+   - A7 고속도로 `(-835.9, -11506.5)`에서 양방향 노드 스냅 후 첫 엣지 방향 제약 없이 반대편 `26424→26434`(`dot = -0.95`) 유턴 경로가 생성되어 고속 주행 중 역방향 재탐색 루프가 발생함.
+   - 그래프 64,030노드 중 약 10,869노드가 고립 소규모 컴포넌트에 속해 회사 진입로/프리팹 말단 오스냅 위험이 존재함.
+3. **도시(`1:3`) vs 일반 도로(`1:19`) 축척 차이**:
+   - 실주행 로그에서 `localScale = 3.0`(**1,959프레임**, 도시·회사 인근)과 `localScale = 19.0`(**749프레임**, 일반/고속도로)이 혼재함을 확인.
+   - Magdeburg → Hamburg 주행 거리 검증: `2,156.4 m × 3 + 9,570.8 m × 19 = 188.31 km` vs 게임 GPS **`186.73 km`**(오차 **0.85%**). 전구간 `1:19` 일괄 적용 시 Erfurt → Frankfurt **`281.5 km`** vs GPS **`223.7 km`**(+25.8%), Hamburg 시내 진입 **`28.3 km`** vs GPS **`5.1 km`**(+459%)로 과대 계산됨.
+4. **트래커 재생성 시 재탐색 쿨다운 초기화 및 운송 종료 후 잔존 경로**:
+   - `nav-guidance.js`의 `lastRerouteAt`이 재탐색 직후 `createTracker` 재생성 시 `-Infinity`로 초기화되어 정차/후진 중에도 3초 간격 반복 재탐색(총 **53회**)이 발생함.
+   - `navigation.js`가 `Math.abs(speed.kph)`만 전달해 후진 음수 속도를 잃었고, `gear`/`parkingBrake`를 전달하지 않았음.
+   - Frankfurt 운송 종료(`onJob=false`) 후 위치 급변(6,379 m 이동) 시 기존 화물 경로가 정리되지 않아 재탐색이 지속됨.
+
+### 12.2 주요 변경 사항
+
+- **화물 목적지 매칭·자동 연동** (`overlay/nav-poi.js`, `overlay/navigation.js`):
+  - 악센트·구두점 정규화, 독일어 움라우트 치환(`ä/ae`, `ö/oe`, `ü/ue`, `ß/ss`), 다중어 첫 토큰 일치(`frankfurt` → `Frankfurt am Main`) 추가.
+  - 도시 정보가 있으면 해당 도시 소속 회사에서만 매칭하고, 없으면 해당 도시 중심으로 폴백(타 도시 동일 회사 오매칭 차단). 도시 미확인 시 `null` 반환.
+  - 화물 목적지 자동 경로 설정 기본 ON(`localStorage` 미설정 시 ON). 지도·POI·차량 위치(`!(0,0,localScale==0)`) 준비 완료 후 자동 경로 계산·복원.
+  - `jobDelivered`/`jobCancelled`/`jobFinished` 또는 `onJob=false` 2프레임 연속 감지 시 `cargo` 출처 경로를 자동 정리. 수동 경로(`source: 'manual'`)는 덮어쓰지 않고 유지하며 **`화물 목적지 복귀`** 버튼 제공.
+- **도로 세그먼트 매칭·방향성·혼합 축척** (`RoadRouter.cs`):
+  - `EdgeSpatialGrid`(250 m 셀) 기반 세그먼트 투영 스냅(`SnapToRoad`), 트럭 방향(`heading`) 패널티, 주 강연결 컴포넌트(`InMainComponent`) 우선 선택, 페리/열차 터미널 노드 근접 폴백, 부분 엣지 폴리라인(`AppendStepPolyline`) 및 출발 엣지 즉시 유턴 패널티 추가.
+  - 도시 내부(`1:3`) vs 일반 도로(ETS2 `1:19` / 영국 `1:15` / ATS `1:20`)를 엣지 단위로 적용(`graph_flag` → `city_bounds` → `city_poi_zones` [도시 중심 `<= 1,200 m` 또는 회사 POI `<= 650 m`] → `regional_default`). 현재 차량 `localScale`을 경로 전체에 일괄 적용하지 않음.
+  - A* 탐색 가중치는 실제 주행시간(`TimeSec * clsMult`) / 월드 거리(`DistM`)로 분리해 `1:3` 시내 도로 우회 왜곡을 방지하고, 선택된 경로의 거리·게임 ETA·폴리라인에만 엣지별 축척을 합산.
+  - 응답 JSON에 `startSnapErrorM`, `endSnapErrorM`, `startSnapType`, `endSnapType`, `scaleSource`, `cityWorldM`, `highwayWorldM` 진단 필드 추가. 게임 GPS와 자체 경로는 계속 구분 표시(거리/ETA 강제 일치 없음).
+- **재탐색 안정화 및 상태 재검증** (`overlay/nav-guidance.js`, `overlay/navigation.js`):
+  - `lastRerouteAtMs`/`lastReroutePos`/`lastRerouteRouteSig`/`consecutiveSameReroutes`를 트래커 외부에 유지하고 `initialLastRerouteAt`/`initialLastReroutePos`/`getRerouteState()`로 승계.
+  - 정차(`< 5 km/h`), 주차 브레이크, 후진(`gear < 0` 또는 `signedSpeedKph < -0.5`), 일시정지 중 이탈 타이머 동결 및 재탐색 억제(`suppressionReason` 반환).
+  - 동일 위치 재탐색 억제(`sameSpotRadiusM: 35 m`), 동일 경로 반복 시 쿨다운 백오프(`10 s → 25 s → 45 s`), 측면 이탈 히스테리시스(`75 m` 진입 / `55 m` 복귀), 양방향 세그먼트 헤딩 타이브레이크, 출발/도착 마당(35 m) 역방향 오탐 방지, 위치 급변/세이브 로드 시 상태 재검증 추가.
+- **UI 사용성 개선** (`overlay/dashboard.html`, `overlay/layout.css`, `overlay/metrics.js`, `overlay/navigation.js`):
+  - `'추적 중'` → **`'차량 따라가기'`** (`'따라가기 일시정지'` / `'따라가기 해제'`).
+  - `'검색·경로'` → **`'목적지 검색'`**.
+  - 안내 자동 시작 + 수동 **`'안내 중지'` / `'안내 재개'`** 지원.
+  - 상단 1줄 상태 바(`#nav-status-bar`)에 목적지 출처(`화물 자동`/`수동`), 안내 상태, 목적지명, **`'화물 목적지 복귀'`** 버튼 표시. `nav-route` 위젯에도 출처·중지 상태 반영.
+- **진단 로그 및 오프라인 재현 호환** (`NavDiagnosticLogger.cs`, `TelemetryWebSocketServer.cs`, `overlay/nav-replay.js`):
+  - `cargo_match` 이벤트 허용, `drive`에 `gear`/`parkingBrake`/`jobDestCityId`/`jobDestCompanyId` 추가(기존 로그 파일과 하위 호환 유지).
+  - `route` 로그에 스냅 오차·유형, `scaleSource`, `cityWorldM`, `highwayWorldM` 추가.
+
+### 12.3 실주행 로그 수정 전후 재현 비교
+
+실제 `%LOCALAPPDATA%\ETSTelemetryDashboard\maps\ets2\current` 지도·도로 그래프와 빌드된 `release\ETS2_Telemetry_Server.exe` `RoadRouter` + `overlay/nav-poi.js` + `overlay/nav-guidance.js`로 `D:\session_20261226_222003_9bea7f.jsonl`(2,823 `drive` 프레임)을 재현 비교함:
+
+| 항목 | 수정 전 (원본 로그) | 수정 후 (실데이터 재현) | 비고 |
+| --- | ---: | ---: | --- |
+| 전체 경로 탐색 | 55회 | **7회** | 초기 2회 + 순간이동 2회 + 이탈 3회 (-87.3%) |
+| 자동 재탐색 | 53회 | **5회** | Hamburg 3(순간이동 1), Frankfurt 2(순간이동 1) (-90.6%) |
+| 이탈(`off_route entered`) | 65회 | **3회** | -95.4%, 운송 종료 후 재탐색 **0회** |
+| Magdeburg 출발 스냅 오차 | 81.4 m (노드) | **17.3 m (세그먼트)** | 즉시 오프루트 해소 |
+| Magdeburg → Hamburg 거리 | 299.5 km (GPS 187.0 km) | **188.0 km** (GPS 187.0 km) | +0.5%, `1:19/1:3` |
+| Erfurt → Frankfurt 거리 | 281.5 km (GPS 223.7 km) | **213.5 km** (GPS 223.7 km) | -4.6%, `1:19/1:3` |
+| Hamburg 시내 진입(`#1151`) | 28.3 km (GPS 5.1 km, +459%) | **5.3 km** (GPS 5.0 km, +6.0%) | 도시 `1:3` 반영 |
+| 화물 목적지 자동 매칭 | 미동작(기본 OFF) | **2건 모두 `exact`** | DFH (Hamburg), Sanbuilders (Frankfurt am Main) |
+| 운송 종료 후 경로 정리 | 잔존 → 재탐색 발생 | **2건 즉시 자동 정리** | `13:47:03`, `13:55:50` |
+
+- **주행 중 1분 간격 체크포인트(Magdeburg → Hamburg 고속도로 구간)**: GPS `216.4 km` vs 자체 `217.3 km`(+0.4%), `186.6 km` vs `187.5 km`(+0.5%), `141.5 km` vs `142.4 km`(+0.6%), `84.7 km` vs `85.7 km`(+1.2%), `46.8 km` vs `47.8 km`(+2.1%).
+
+### 12.4 빌드 및 자동화 검증 결과
+
+- `.\build_fast.bat --no-pause`: **PASS** (`C++ 스킵`, `C# 재빌드`, `MapGen 스킵`, 웹 복사 7→0/유지 29, 26.6초; 전체 재빌드 미사용).
+- `node tests/nav-unit.cjs`: **PASS** (타 도시 동일 회사 오매칭 차단, 움라우트·다중어 매칭, 트래커 재생성 간 쿨다운 유지, 정차/주차/후진/일시정지 억제, 동일 위치 억제, 히스테리시스, `computeRouteSignature`, `NavReplay` 구/신 로그 호환).
+- `tests/dashboard-smoke.ps1 -Overlay overlay`: **PASS** (세그먼트 스냅, 도시 `1:3` + 고속도로 `1:19` 혼합 축척, 실데이터 5구간, `NavDiagnosticLogger` 신규 필드, Chromium `driveWithGraph`: 자동 안내 시작·중지/재개·수동 경로 보호·화물 목적지 복귀·운송 종료 자동 정리·이탈 재탐색 및 쿨다운 유지·재연결 보존).
+- `tests/dashboard-smoke.ps1` (배포본 `release/` nomap 모드): **PASS** (`목적지 검색`, `차량 따라가기`, `#nav-auto-cargo` 기본 ON, 기존 위젯/프로필/일지/오프라인 재현).
+
+### 12.5 실제 게임 주행 미검증 항목
+
+1. ETS2 실제 주행 중 **도시 `1:3` ↔ 고속도로 `1:19` 경계**(복잡한 분기점·외곽 산업단지·영국 `1:15` 혼합 구간)에서의 실제 남은 거리/ETA 체감 정확도.
+2. 게임 내 잦은 **정차·주차·후진·트레일러 도킹·회사 마당 기동** 시 오탐/오재탐색 억제 체감 및 실제 SDK `gear`/`parkingBrake` 값 연동 확인.
+3. 실제 **화물 수주/변경/완료/취소 및 빠른 이동(Quick Job·페리·차고 이동)** 직후 자동 경로 계산·정리 타이밍과 UI(`화물 목적지 복귀`, `안내 중지`/`안내 재개`) 조작감.
+4. **신규 진단 로그 필드**(`cargo_match`, `gear`, `parkingBrake`, `startSnapErrorM`, `scaleSource`)가 실제 주행 세션 `.jsonl`에 정상 기록되는지 및 오프라인 재현 호환성 확인.
+5. **확장 맵 DLC, 지도 MOD, ATS(`1:20` / `1:3`)** 설치 환경에서의 도로 그래프·축척·POI 매칭 검증.

@@ -26,7 +26,14 @@
     let segments = [[]];
     let reportedVersion = '';
     let lastSpeed = 0;
+    let lastSignedSpeed = 0;
+    let lastGear = 0;
+    let lastParkingBrake = false;
+    let lastLocalScale = 0;
+    let lastClockMinutes = 0;
     let lastPaused = false;
+    let prevValidPos = null;
+    let prevValidPosAtMs = 0;
     let loadSequence = 0;
     let routeRequestSeq = 0;
     let nextPoint = 0;
@@ -38,13 +45,21 @@
     let poiFilters = loadPoiFilters();
     let clickCandidate = null;
     let waypoints = [];      // [{ x, z, label, kind }]
-    let destination = null;  // { x, z, label, kind }
+    let destination = null;  // { x, z, label, kind, source: 'cargo' | 'manual' }
     let activeRoute = null;  // response from /api/nav/route
     let guidanceActive = false;
+    let guidanceUserPaused = false;
     let tracker = null;
+    let lastJob = null;
     let lastCargoKey = '';
+    let appliedCargoKey = '';
     let lastCargoMatch = null;
+    let noJobStreak = 0;
     let rerouting = false;
+    let lastRerouteAtMs = -Infinity;
+    let lastReroutePos = null;
+    let lastRerouteRouteSig = '';
+    let consecutiveSameReroutes = 0;
     let mapPollTimer = null;
     let arrivalNotified = false;
     let lastGuidanceDispatch = null;
@@ -133,19 +148,112 @@
         return Math.max(minZ, Math.min(maxZ, z));
     }
 
+    function isAutoCargoEnabled() {
+        const el = $('nav-auto-cargo');
+        if (el) return Boolean(el.checked);
+        try { return localStorage.getItem(AUTO_CARGO_KEY) !== '0'; } catch { return true; }
+    }
+
+    function isPositionReady(pos, localScale) {
+        if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return false;
+        const sc = Number.isFinite(Number(localScale)) ? Number(localScale) : 0;
+        if (pos.x === 0 && pos.z === 0 && sc === 0) return false;
+        return true;
+    }
+
+    function makeCargoKey(job) {
+        if (!job || !job.onJob || !job.destination) return '';
+        const d = job.destination;
+        return [d.cityId || '', d.city || '', d.companyId || '', d.company || ''].join('|');
+    }
+
+    function getEffectiveRerouteCooldownMs() {
+        if (consecutiveSameReroutes >= 2) return 45000;
+        if (consecutiveSameReroutes === 1) return 25000;
+        return 10000;
+    }
+
+    function createGuidanceTracker(route) {
+        return window.NavGuidance.createTracker(route, {
+            waypoints,
+            rerouteCooldownMs: getEffectiveRerouteCooldownMs(),
+            sameSpotRadiusM: 35,
+            initialLastRerouteAt: lastRerouteAtMs,
+            initialLastReroutePos: lastReroutePos
+        });
+    }
+
     function updateTrackButtonLabel() {
         const btn = $('map-track-btn');
         if (!btn) return;
         if (!tracking) {
-            btn.textContent = '추적 해제';
+            btn.textContent = '따라가기 해제';
             btn.setAttribute('aria-pressed', 'false');
         } else if (Date.now() < resumeAt) {
-            btn.textContent = '추적 일시정지';
+            btn.textContent = '따라가기 일시정지';
             btn.setAttribute('aria-pressed', 'false');
         } else {
-            btn.textContent = '추적 중';
+            btn.textContent = '차량 따라가기';
             btn.setAttribute('aria-pressed', 'true');
         }
+    }
+
+    function updateGuideButtonLabel() {
+        const btn = $('nav-guide-toggle');
+        if (!btn) return;
+        if (!activeRoute) {
+            btn.disabled = true;
+            btn.textContent = '안내 대기';
+            return;
+        }
+        btn.disabled = false;
+        if (guidanceActive) {
+            btn.textContent = '안내 중지';
+        } else if (arrivalNotified) {
+            btn.textContent = '안내 재개';
+        } else if (guidanceUserPaused) {
+            btn.textContent = '안내 재개';
+        } else {
+            btn.textContent = '안내 시작';
+        }
+    }
+
+    function updateNavStatusBar(guidanceStatus) {
+        const badge = $('nav-dest-badge');
+        const summary = $('nav-dest-summary');
+        const returnBtn = $('nav-cargo-return');
+        if (returnBtn) {
+            returnBtn.hidden = !(destination && destination.source === 'manual' && lastCargoMatch && lastJob?.onJob);
+        }
+        if (!badge || !summary) return;
+
+        badge.className = 'nav-dest-badge';
+        if (!destination) {
+            badge.textContent = '대기';
+            summary.textContent = lastJob?.onJob
+                ? (poiIndex ? '화물 목적지 준비 중' : '지도·POI 로딩 대기')
+                : '목적지 미설정';
+            return;
+        }
+
+        const srcLabel = destination.source === 'cargo' ? '화물 자동' : '수동';
+        const srcClass = destination.source === 'cargo' ? 'cargo' : 'manual';
+        const st = guidanceStatus || (arrivalNotified ? 'arrived' : guidanceActive ? 'guiding' : guidanceUserPaused ? 'paused' : 'ready');
+        if (st === 'arrived') {
+            badge.classList.add('arrived');
+            badge.textContent = `${srcLabel} · 도착`;
+        } else if (st === 'off_route') {
+            badge.classList.add('off-route');
+            badge.textContent = `${srcLabel} · 이탈`;
+        } else if (st === 'paused' || guidanceUserPaused) {
+            badge.classList.add('paused');
+            badge.textContent = `${srcLabel} · 중지`;
+        } else {
+            badge.classList.add(srcClass);
+            badge.textContent = st === 'guiding' ? `${srcLabel} · 안내 중` : srcLabel;
+        }
+        summary.textContent = destination.label || '목적지';
+        summary.title = destination.label || '';
     }
 
     function setMapAvailabilityText(text) {
@@ -211,7 +319,9 @@
         lastAutoZoomAt = 0;
         lastHeadingEnabled = null;
         lastCargoKey = '';
+        appliedCargoKey = '';
         lastCargoMatch = null;
+        updateNavStatusBar();
         $('map-version').textContent = '';
         if (!game) {
             setMapAvailabilityText('게임 연결 대기');
@@ -293,7 +403,9 @@
             renderPoiNotice();
             refreshPoiLayer();
             refreshSearchResults();
-            updateCargoCard();
+            updateCargoCard(lastJob);
+            syncCargoState();
+            updateNavStatusBar();
         });
     }
 
@@ -571,19 +683,32 @@
         document.dispatchEvent(new CustomEvent('dashboardguidance', { detail: payload }));
     }
 
-    function clearRoute(resetDestination = true) {
+    function clearRoute(resetDestination = true, clearReason = '') {
+        const wasGuiding = guidanceActive;
+        const prevDestLabel = destination?.label || '';
         routeRequestSeq++;
         activeRoute = null;
         tracker = null;
         guidanceActive = false;
+        guidanceUserPaused = false;
         arrivalNotified = false;
         lastLoggedManeuverKey = '';
         lastLoggedOffRoute = false;
         lastPassedWaypointCount = 0;
         lastPassedWaypointIndices = [];
+        lastReroutePos = null;
+        lastRerouteRouteSig = '';
+        consecutiveSameReroutes = 0;
         if (resetDestination) {
             waypoints = [];
             destination = null;
+            if (clearReason === 'manual_clear' || clearReason === 'cargo_ended') {
+                // Keep appliedCargoKey cleared when cargo ends so a new job starts cleanly.
+                if (clearReason === 'cargo_ended') appliedCargoKey = '';
+            }
+        }
+        if (wasGuiding && clearReason) {
+            sendNavLogEvent('guidance', { status: 'stopped', reason: clearReason, destination: prevDestLabel });
         }
         if (routeRoadSource) routeRoadSource.clear();
         if (routeFerrySource) routeFerrySource.clear();
@@ -591,18 +716,19 @@
         renderWaypointsList();
         renderLaneStrip(null);
         updateSelfReadouts(null, null);
-        const btn = $('nav-guide-toggle');
-        if (btn) { btn.disabled = true; btn.textContent = '안내 시작'; }
+        updateGuideButtonLabel();
         const banner = $('nav-turn-banner');
         if (banner) banner.hidden = true;
         const st = $('nav-route-status');
-        if (st) st.textContent = '경로 미설정';
+        if (st) st.textContent = clearReason === 'cargo_ended' ? '운송 종료 · 경로 정리됨' : '경로 미설정';
+        updateNavStatusBar('idle');
         dispatchGuidance({ status: 'idle' });
     }
 
-    function requestRoute(isReroute = false, cause = '') {
+    function requestRoute(isReroute = false, cause = '', opts = null) {
+        const autoStartGuidance = opts?.autoStartGuidance !== false;
         if (!selected || !destination) return Promise.resolve(null);
-        if (!lastPosition) {
+        if (!isPositionReady(lastPosition, lastLocalScale)) {
             $('nav-route-status').textContent = '트럭 현재 위치 수신 후 경로를 계산합니다.';
             return Promise.resolve(null);
         }
@@ -631,9 +757,14 @@
         const rerouteParam = isReroute ? `&reroute=1&cause=${encodeURIComponent(cause || 'off_route')}` : '';
         const url = `/api/nav/route?game=${encodeURIComponent(selected)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}${wpParam}&mode=${encodeURIComponent(mode)}${headingParam}${rerouteParam}`;
 
-        $('nav-route-status').textContent = isReroute ? '경로 재탐색 중…' : '경로 계산 중…';
+        const prevReroutePos = lastReroutePos ? { x: lastReroutePos.x, z: lastReroutePos.z } : null;
         if (isReroute) {
+            lastRerouteAtMs = Date.now();
+            lastReroutePos = { x: lastPosition.x, z: lastPosition.z };
+            $('nav-route-status').textContent = '경로 재탐색 중…';
             sendNavLogEvent('reroute', { cause: cause || 'off_route', destination: destination.label || '', mode, status: 'started' });
+        } else {
+            $('nav-route-status').textContent = '경로 계산 중…';
         }
 
         return fetch(url)
@@ -642,45 +773,85 @@
                 if (seq !== routeRequestSeq) return null;
                 if (!res || !res.ok) {
                     if (isReroute && activeRoute && tracker) {
-                        // Preserve existing route & tracker so automatic retry keeps working.
+                        // Preserve existing route & tracker so cooldown/retry keeps working without looping.
                         $('nav-route-status').textContent = (res?.message || '재탐색 실패') + ' · 기존 경로 유지 후 재시도';
                         sendNavLogEvent('reroute', { cause: cause || 'off_route', status: 'failed', reason: res?.reason || 'unknown', message: res?.message || '' });
                         return null;
                     }
                     activeRoute = null;
                     tracker = null;
+                    guidanceActive = false;
                     if (routeRoadSource) routeRoadSource.clear();
                     if (routeFerrySource) routeFerrySource.clear();
                     renderLaneStrip(null);
                     updateSelfReadouts(null, null);
                     $('nav-route-status').textContent = res?.message || '경로를 찾을 수 없습니다.';
-                    $('nav-guide-toggle').disabled = true;
+                    updateGuideButtonLabel();
+                    updateNavStatusBar('ready');
                     sendNavLogEvent('error', { context: 'route_request', reason: res?.reason || 'unknown', message: res?.message || '' });
                     return null;
                 }
+
+                const sig = window.NavGuidance.computeRouteSignature(res);
+                if (isReroute) {
+                    const movedDist = prevReroutePos
+                        ? Math.hypot(lastPosition.x - prevReroutePos.x, lastPosition.z - prevReroutePos.z)
+                        : Infinity;
+                    if (sig && sig === lastRerouteRouteSig && movedDist < 60) {
+                        consecutiveSameReroutes++;
+                    } else {
+                        consecutiveSameReroutes = 0;
+                    }
+                } else {
+                    consecutiveSameReroutes = 0;
+                }
+                lastRerouteRouteSig = sig;
+
+                const wasGuiding = guidanceActive;
                 activeRoute = res;
                 arrivalNotified = false;
                 lastLoggedManeuverKey = '';
                 lastLoggedOffRoute = false;
                 lastPassedWaypointCount = 0;
                 lastPassedWaypointIndices = [];
-                tracker = window.NavGuidance.createTracker(res, { waypoints });
+                tracker = createGuidanceTracker(res);
                 drawRoutePolyline(res.polyline);
                 updateSelfReadouts(res.totalDistanceM, res.totalTimeSec);
                 $('nav-route-status').textContent = formatRouteStatusText(res);
-                $('nav-guide-toggle').disabled = false;
-                if (isReroute) {
+
+                if (autoStartGuidance && !guidanceUserPaused) {
                     guidanceActive = true;
-                    $('nav-guide-toggle').textContent = '안내 종료';
+                    if (!wasGuiding && !isReroute) {
+                        sendNavLogEvent('guidance', {
+                            status: 'started',
+                            destination: destination?.label || '',
+                            destinationSource: destination?.source || 'manual',
+                            scaleLabel: res.scaleLabel || '',
+                            mapScale: res.mapScale || 0,
+                            startSnapErrorM: res.startSnapErrorM ?? 0,
+                            endSnapErrorM: res.endSnapErrorM ?? 0
+                        });
+                    }
+                }
+                updateGuideButtonLabel();
+
+                if (isReroute) {
                     if (typeof showToast === 'function') showToast('경로를 자동으로 재탐색했습니다.', '#3b82f6');
                     sendNavLogEvent('reroute', {
                         cause: cause || 'off_route', status: 'completed', ok: true,
                         distanceM: res.totalDistanceM, computeMs: res.computeMs, mode: res.mode,
-                        destination: destination?.label || ''
+                        destination: destination?.label || '',
+                        scaleLabel: res.scaleLabel || '',
+                        startSnapErrorM: res.startSnapErrorM ?? 0,
+                        endSnapErrorM: res.endSnapErrorM ?? 0
                     });
                 }
+
+                updateNavStatusBar(guidanceActive ? 'guiding' : guidanceUserPaused ? 'paused' : 'ready');
                 dispatchGuidance({
                     status: guidanceActive ? 'guiding' : 'ready',
+                    pausedByUser: guidanceUserPaused,
+                    destinationSource: destination?.source || 'manual',
                     remainingM: res.totalDistanceM,
                     remainingSec: res.totalTimeSec,
                     remainingRealSec: res.realTimeSec || 0,
@@ -713,15 +884,28 @@
             z: lastPosition.z,
             heading: lastPosition.heading,
             speedKph: lastSpeed,
+            signedSpeedKph: lastSignedSpeed,
+            gear: lastGear,
+            parkingBrake: lastParkingBrake,
             paused: lastPaused
         }, Date.now());
         if (!g) return;
+
+        if (typeof tracker.getRerouteState === 'function') {
+            const rs = tracker.getRerouteState();
+            if (Number.isFinite(rs.lastRerouteAt) && rs.lastRerouteAt > lastRerouteAtMs) lastRerouteAtMs = rs.lastRerouteAt;
+            if (rs.lastReroutePos) lastReroutePos = rs.lastReroutePos;
+        }
+        if (g.status === 'guiding') {
+            consecutiveSameReroutes = 0;
+        }
 
         if (g.remainingPolyline && g.remainingPolyline.length >= 2) {
             drawRoutePolyline(g.remainingPolyline);
         }
         updateSelfReadouts(g.remainingM, g.remainingSec);
         renderLaneStrip(g.laneGuidance);
+        updateNavStatusBar(g.status);
 
         const banner = $('nav-turn-banner');
         if (banner) {
@@ -755,6 +939,10 @@
                 cause: g.offRouteReason || 'lateral_deviation',
                 lateralErrorM: Math.round(g.lateralErrorM * 10) / 10,
                 offRouteSec: Math.round(g.offRouteSec * 10) / 10,
+                suppressionReason: g.suppressionReason || '',
+                speedKph: Math.round(lastSignedSpeed * 10) / 10,
+                gear: lastGear,
+                parkingBrake: lastParkingBrake,
                 status: 'entered'
             });
         } else if (g.status === 'guiding' && lastLoggedOffRoute) {
@@ -790,13 +978,17 @@
         if (g.status === 'arrived' && !arrivalNotified) {
             arrivalNotified = true;
             guidanceActive = false;
-            $('nav-guide-toggle').textContent = '안내 시작';
+            guidanceUserPaused = false;
+            updateGuideButtonLabel();
+            updateNavStatusBar('arrived');
             if (typeof showToast === 'function') showToast(`목적지에 도착했습니다: ${destination?.label || ''}`, '#10b981');
-            sendNavLogEvent('arrived', { destination: destination?.label || '' });
+            sendNavLogEvent('arrived', { destination: destination?.label || '', destinationSource: destination?.source || 'manual' });
         }
 
         dispatchGuidance({
             status: g.status,
+            pausedByUser: guidanceUserPaused,
+            destinationSource: destination?.source || 'manual',
             remainingM: g.remainingM,
             remainingSec: g.remainingSec,
             remainingRealSec: g.remainingRealSec || 0,
@@ -916,6 +1108,61 @@
         $('nav-cargo-go').disabled = false;
     }
 
+    function applyCargoDestination(match, cargoKey) {
+        if (!match || !match.target) return;
+        const t = match.target;
+        destination = { x: t.x, z: t.z, label: match.label, kind: t.kind, source: 'cargo' };
+        waypoints = [];
+        guidanceUserPaused = false;
+        appliedCargoKey = cargoKey || lastCargoKey;
+        drawPins();
+        renderWaypointsList();
+        updateNavStatusBar('ready');
+        requestRoute(false, '', { autoStartGuidance: true });
+    }
+
+    function handleCargoEnded() {
+        const hadCargo = Boolean(lastCargoKey || lastCargoMatch || appliedCargoKey);
+        lastCargoKey = '';
+        lastCargoMatch = null;
+        appliedCargoKey = '';
+        updateCargoCard({ onJob: false });
+        if (destination?.source === 'cargo') {
+            clearRoute(true, 'cargo_ended');
+        } else if (hadCargo) {
+            updateNavStatusBar();
+        }
+    }
+
+    function syncCargoState() {
+        if (isCurrentFrameReplaying) return;
+        if (!lastJob || !lastJob.onJob) {
+            return;
+        }
+        if (!poiIndex || !meta || mapMissing || !isPositionReady(lastPosition, lastLocalScale)) {
+            updateCargoCard(lastJob);
+            updateNavStatusBar();
+            return;
+        }
+        const key = makeCargoKey(lastJob);
+        if (key !== lastCargoKey) {
+            lastCargoKey = key;
+            lastCargoMatch = window.NavPoi.matchCargoDestination(poiIndex, lastJob, lastPosition);
+            updateCargoCard(lastJob);
+            sendNavLogEvent('cargo_match', {
+                matchType: lastCargoMatch?.matchType || 'none',
+                city: lastCargoMatch?.city || lastJob.destination?.city || '',
+                company: lastCargoMatch?.company || lastJob.destination?.company || '',
+                destination: lastCargoMatch?.label || `${lastJob.destination?.city || ''} ${lastJob.destination?.company || ''}`.trim()
+            });
+        }
+        if (lastCargoMatch && isAutoCargoEnabled() && destination?.source !== 'manual' && appliedCargoKey !== key) {
+            applyCargoDestination(lastCargoMatch, key);
+        } else {
+            updateNavStatusBar();
+        }
+    }
+
     function update(data) {
         isCurrentFrameReplaying = Boolean(data?.system?.replaying);
         if (!data) {
@@ -923,6 +1170,7 @@
                 segments.push([]);
                 if (segments.length > 5) segments.shift();
                 if (tracker) tracker.resetTransient();
+                prevValidPos = null;
             }
             online = false;
             setMapAvailabilityText('서버 재연결 대기 중…');
@@ -935,6 +1183,7 @@
                 segments.push([]);
                 if (segments.length > 5) segments.shift();
                 if (tracker) tracker.resetTransient();
+                prevValidPos = null;
             }
             online = false;
             setMapAvailabilityText('게임 연결 대기');
@@ -952,29 +1201,78 @@
         if (game !== selected) select(game);
         else if (wasOffline && !map) select(game);
         if (map) $('map-availability').hidden = true;
+
+        const nowMs = Date.now();
+        const curLocalScale = Number.isFinite(Number(data.clock?.localScale)) ? Number(data.clock.localScale) : 0;
+        const curClockMin = Number.isFinite(Number(data.clock?.minutes)) ? Number(data.clock.minutes) : 0;
+        lastLocalScale = curLocalScale;
+
+        let jumped = false;
+        let jumpDist = 0;
         if (data.truck?.position) {
-            lastPosition = data.truck.position;
-            lastSpeed = Math.abs(data.truck.speed?.kph || 0);
-            if (options().visible) render();
-            if (wasOffline && destination && !activeRoute && !rerouting && !isCurrentFrameReplaying) {
-                requestRoute(false);
-            }
-            stepGuidance();
-        }
-        if (poiIndex && data.job && !isCurrentFrameReplaying) {
-            const key = data.job.onJob ? `${data.job.destination?.cityId}|${data.job.destination?.companyId}|${data.job.destination?.company}` : '';
-            if (key !== lastCargoKey) {
-                lastCargoKey = key;
-                lastCargoMatch = data.job.onJob ? window.NavPoi.matchCargoDestination(poiIndex, data.job, lastPosition) : null;
-                updateCargoCard(data.job);
-                if (lastCargoMatch && $('nav-auto-cargo')?.checked && lastPosition) {
-                    const t = lastCargoMatch.target;
-                    destination = { x: t.x, z: t.z, label: lastCargoMatch.label, kind: t.kind };
-                    drawPins();
-                    renderWaypointsList();
-                    requestRoute();
+            const pos = data.truck.position;
+            const posReady = isPositionReady(pos, curLocalScale);
+            if (posReady && prevValidPos) {
+                jumpDist = Math.hypot(pos.x - prevValidPos.x, pos.z - prevValidPos.z);
+                const dtSec = prevValidPosAtMs > 0 ? Math.max(0.05, (nowMs - prevValidPosAtMs) / 1000) : 999;
+                const clockRewound = curClockMin > 0 && lastClockMinutes > 0 && (curClockMin + 5 < lastClockMinutes);
+                if ((jumpDist > 250 && dtSec < 5) || jumpDist > 500 || clockRewound) {
+                    jumped = true;
+                    segments.push([]);
+                    if (segments.length > 5) segments.shift();
+                    if (tracker) tracker.resetTransient();
+                    lastReroutePos = null;
+                    consecutiveSameReroutes = 0;
                 }
             }
+            lastPosition = pos;
+            lastSignedSpeed = Number.isFinite(Number(data.truck.speed?.kph)) ? Number(data.truck.speed.kph) : 0;
+            lastSpeed = Math.abs(lastSignedSpeed);
+            lastGear = Number.isFinite(Number(data.truck.gear?.displayed))
+                ? Number(data.truck.gear.displayed)
+                : (Number.isFinite(Number(data.truck.gear?.selected)) ? Number(data.truck.gear.selected) : 0);
+            lastParkingBrake = Boolean(data.truck.brake?.parkingBrake);
+            if (posReady) {
+                prevValidPos = { x: pos.x, z: pos.z };
+                prevValidPosAtMs = nowMs;
+            }
+            if (curClockMin > 0) lastClockMinutes = curClockMin;
+        }
+
+        // Handle job lifecycle first so completed/cancelled cargo routes are cleaned before any reroute.
+        if (data.job && !isCurrentFrameReplaying) {
+            lastJob = data.job;
+            const evEnded = Boolean(data.events?.jobDelivered || data.events?.jobCancelled || data.events?.jobFinished);
+            if (data.job.onJob && !evEnded) {
+                noJobStreak = 0;
+                syncCargoState();
+            } else {
+                noJobStreak = evEnded ? 2 : noJobStreak + 1;
+                if (noJobStreak >= 2) {
+                    handleCargoEnded();
+                }
+            }
+        }
+
+        if (data.truck?.position) {
+            if (options().visible) render();
+            if (wasOffline && destination && !activeRoute && !rerouting && !isCurrentFrameReplaying) {
+                requestRoute(false, '', { autoStartGuidance: true });
+            } else if (jumped && destination && !rerouting && !isCurrentFrameReplaying) {
+                let farFromRoute = true;
+                if (tracker && activeRoute) {
+                    const probe = tracker.update({
+                        x: lastPosition.x, z: lastPosition.z,
+                        heading: lastPosition.heading, speedKph: 0,
+                        signedSpeedKph: 0, gear: 0, parkingBrake: true, paused: true
+                    }, nowMs);
+                    if (probe && probe.lateralErrorM <= 150) farFromRoute = false;
+                }
+                if (farFromRoute) {
+                    requestRoute(true, 'position_jump', { autoStartGuidance: true });
+                }
+            }
+            stepGuidance();
         }
     }
 
@@ -1284,11 +1582,13 @@
 
         $('nav-click-dest').addEventListener('click', () => {
             if (!clickCandidate) return;
-            destination = { ...clickCandidate };
+            destination = { ...clickCandidate, source: 'manual' };
+            guidanceUserPaused = false;
             $('nav-click-bar').hidden = true;
             drawPins();
             renderWaypointsList();
-            requestRoute();
+            updateNavStatusBar('ready');
+            requestRoute(false, '', { autoStartGuidance: true });
         });
         $('nav-click-wp').addEventListener('click', () => {
             if (!clickCandidate) return;
@@ -1307,42 +1607,40 @@
         });
         $('nav-click-close').addEventListener('click', () => { $('nav-click-bar').hidden = true; });
 
-        $('nav-cargo-go').addEventListener('click', () => {
+        const returnToCargo = () => {
             if (!lastCargoMatch) return;
-            const t = lastCargoMatch.target;
-            destination = { x: t.x, z: t.z, label: lastCargoMatch.label, kind: t.kind };
-            drawPins();
-            renderWaypointsList();
-            requestRoute();
-        });
+            applyCargoDestination(lastCargoMatch, lastCargoKey || makeCargoKey(lastJob));
+        };
+        $('nav-cargo-go').addEventListener('click', returnToCargo);
+        const cargoReturnBtn = $('nav-cargo-return');
+        if (cargoReturnBtn) cargoReturnBtn.addEventListener('click', returnToCargo);
         const autoCargo = $('nav-auto-cargo');
         if (autoCargo) {
-            try { autoCargo.checked = localStorage.getItem(AUTO_CARGO_KEY) === '1'; } catch { }
-            autoCargo.addEventListener('change', () => { try { localStorage.setItem(AUTO_CARGO_KEY, autoCargo.checked ? '1' : '0'); } catch { } });
+            try { autoCargo.checked = localStorage.getItem(AUTO_CARGO_KEY) !== '0'; } catch { autoCargo.checked = true; }
+            autoCargo.addEventListener('change', () => {
+                try { localStorage.setItem(AUTO_CARGO_KEY, autoCargo.checked ? '1' : '0'); } catch { }
+                if (autoCargo.checked) syncCargoState();
+            });
         }
 
-        // NAV 4 & 5: Route mode, clear, guidance toggle
+        // NAV 4 & 5: Route mode, clear, guidance pause/resume toggle
         $('nav-route-mode').addEventListener('change', () => { if (destination) requestRoute(); });
-        $('nav-route-clear').addEventListener('click', () => clearRoute(true));
+        $('nav-route-clear').addEventListener('click', () => clearRoute(true, 'manual_clear'));
         $('nav-guide-toggle').addEventListener('click', () => {
             if (!activeRoute) return;
-            guidanceActive = !guidanceActive;
-            $('nav-guide-toggle').textContent = guidanceActive ? '안내 종료' : '안내 시작';
-            sendNavLogEvent('guidance', { status: guidanceActive ? 'started' : 'stopped', destination: destination?.label || '' });
             if (guidanceActive) {
-                tracker = window.NavGuidance.createTracker(activeRoute, { waypoints });
-                arrivalNotified = false;
-                lastLoggedManeuverKey = '';
-                lastLoggedOffRoute = false;
-                lastPassedWaypointCount = 0;
-                lastPassedWaypointIndices = [];
-                stepGuidance();
-            } else {
+                guidanceActive = false;
+                guidanceUserPaused = true;
+                updateGuideButtonLabel();
+                updateNavStatusBar('paused');
+                sendNavLogEvent('guidance', { status: 'stopped', reason: 'user_pause', destination: destination?.label || '' });
                 $('nav-turn-banner').hidden = true;
                 renderLaneStrip(null);
                 drawRoutePolyline(activeRoute.polyline);
                 dispatchGuidance({
                     status: 'ready',
+                    pausedByUser: true,
+                    destinationSource: destination?.source || 'manual',
                     remainingM: activeRoute.totalDistanceM,
                     remainingSec: activeRoute.totalTimeSec,
                     remainingRealSec: activeRoute.realTimeSec || 0,
@@ -1351,6 +1649,19 @@
                     trainCount: activeRoute.trainCount || 0,
                     destinationLabel: destination?.label || ''
                 });
+            } else {
+                guidanceActive = true;
+                guidanceUserPaused = false;
+                arrivalNotified = false;
+                lastLoggedManeuverKey = '';
+                lastLoggedOffRoute = false;
+                lastPassedWaypointCount = 0;
+                lastPassedWaypointIndices = [];
+                tracker = createGuidanceTracker(activeRoute);
+                updateGuideButtonLabel();
+                updateNavStatusBar('guiding');
+                sendNavLogEvent('guidance', { status: 'started', reason: 'user_resume', destination: destination?.label || '' });
+                stepGuidance();
             }
         });
 
@@ -1449,7 +1760,10 @@
         isReplaying, loadReplayText,
         getState: () => ({
             selected, meta, poiIndex, destination, waypoints, activeRoute,
-            guidanceActive, tracking, resumeAt, lastGuidance: lastGuidanceDispatch,
+            guidanceActive, guidanceUserPaused, tracking, resumeAt,
+            lastCargoMatch, appliedCargoKey,
+            lastRerouteAtMs, lastReroutePos, consecutiveSameReroutes,
+            lastGuidance: lastGuidanceDispatch,
             replay: replayPlayer ? replayPlayer.getState() : null
         })
     };

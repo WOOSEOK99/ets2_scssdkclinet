@@ -151,7 +151,31 @@ header { gap: 8px; height: auto; min-height: 45px; flex-wrap: wrap; }
 }
 
 #ets2map { position: relative; border-radius: 6px; background: #15181e; }
-#panel-nav .map-actions, #panel-nav .nav-grid { flex: none; }
+#panel-nav .map-actions, #panel-nav .nav-grid, #panel-nav .nav-status-bar { flex: none; }
+.nav-status-bar {
+    display: flex; align-items: center; gap: 6px;
+    background: #15181e; border: 1px solid #2d3139; border-radius: 5px;
+    padding: 3px 6px; font-size: clamp(11px, 3cqw, 13px); min-width: 0;
+}
+.nav-dest-badge {
+    flex-shrink: 0; padding: 1px 6px; border-radius: 999px;
+    font-size: 11px; font-weight: 700;
+    background: #334155; color: #e2e8f0;
+}
+.nav-dest-badge.cargo { background: #0f766e; color: #ccfbf1; }
+.nav-dest-badge.manual { background: #6d28d9; color: #ede9fe; }
+.nav-dest-badge.paused { background: #92400e; color: #fef3c7; }
+.nav-dest-badge.off-route { background: #b91c1c; color: #fee2e2; }
+.nav-dest-badge.arrived { background: #047857; color: #d1fae5; }
+.nav-dest-summary {
+    flex: 1; min-width: 0; color: var(--text-main);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.nav-cargo-return {
+    flex-shrink: 0; padding: 2px 7px !important; font-size: 11px !important;
+    background: #0f766e !important; color: #f0fdfa !important;
+}
+.nav-cargo-return:hover { background: #0d9488 !important; }
 .map-actions button, .map-actions select { font-size: clamp(12px, min(4cqw, 7cqh), 18px); }
 .nav-grid { grid-template-columns: auto 1fr; gap: var(--gap); font-size: clamp(11px, min(4cqw, 7cqh), 18px); }
 .speed-limit-sign { width: 2.8em; aspect-ratio: 1; font-size: 1.4em; }

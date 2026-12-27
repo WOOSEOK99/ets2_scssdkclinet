@@ -18,7 +18,7 @@ namespace SCSSdkClient.Demo {
     internal sealed class NavDiagnosticLogger : IDisposable {
         public static readonly string DefaultLogsRoot = Path.Combine(DashboardSettings.DirectoryPath, "logs", "navigation");
         private static readonly HashSet<string> AllowedClientTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-            "maneuver", "off_route", "reroute", "guidance", "waypoint", "arrived", "tracking", "error"
+            "maneuver", "off_route", "reroute", "guidance", "waypoint", "arrived", "tracking", "error", "cargo_match"
         };
         private static readonly Regex SafeRelativePathRegex = new Regex(@"\A[A-Za-z0-9_./-]+\z", RegexOptions.Compiled);
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
@@ -135,6 +135,8 @@ namespace SCSSdkClient.Demo {
             var nav = data.NavigationValues;
             var job = data.JobValues;
             var special = data.SpecialEventsValues;
+            var gear = truck?.MotorValues?.GearValues;
+            var brake = truck?.MotorValues?.BrakeValues;
 
             EnqueueRecord(new {
                 ts = now.ToString("o", CultureInfo.InvariantCulture),
@@ -149,11 +151,15 @@ namespace SCSSdkClient.Demo {
                 speedLimitKph = nav?.SpeedLimit != null ? Round(nav.SpeedLimit.Kph, 1) : 0,
                 localScale = data.CommonValues != null ? Round(data.CommonValues.Scale, 2) : 0,
                 paused,
+                gear = gear != null ? gear.Selected : 0,
+                parkingBrake = brake?.ParkingBrake ?? false,
                 gpsDistanceM = nav != null ? Round(nav.NavigationDistance, 1) : 0,
                 gpsTimeSec = nav != null ? Round(nav.NavigationTime, 1) : 0,
                 onJob = special?.OnJob ?? false,
                 jobDestCity = job?.CityDestination ?? "",
+                jobDestCityId = job?.CityDestinationId ?? "",
                 jobDestCompany = job?.CompanyDestination ?? "",
+                jobDestCompanyId = job?.CompanyDestinationId ?? "",
                 clockMinutes = data.CommonValues?.GameTime?.Value ?? 0
             }, now);
         }
@@ -235,7 +241,10 @@ namespace SCSSdkClient.Demo {
                 "lateralErrorM", "offRouteSec", "cause", "reason", "status",
                 "mode", "destination", "remainingM", "remainingSec", "message",
                 "context", "tracking", "waypointIndex", "junctionType", "branchCount",
-                "computeMs", "ok"
+                "computeMs", "ok", "matchType", "city", "company", "destinationSource",
+                "scaleLabel", "mapScale", "startSnapErrorM", "endSnapErrorM",
+                "remainingRealSec", "suppressionReason", "speedKph", "gear",
+                "parkingBrake", "jumpDistM"
             };
             foreach (var key in allowedFields) {
                 var tok = payload[key];

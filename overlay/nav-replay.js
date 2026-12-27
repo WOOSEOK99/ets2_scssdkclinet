@@ -6,7 +6,7 @@
 
     const EVENT_TYPES = new Set([
         'route', 'maneuver', 'off_route', 'reroute', 'guidance',
-        'waypoint', 'arrived', 'tracking', 'telemetry', 'error'
+        'waypoint', 'arrived', 'tracking', 'telemetry', 'error', 'cargo_match'
     ]);
 
     function parseJsonl(text) {
@@ -70,6 +70,10 @@
         const gpsDist = Number.isFinite(Number(r.gpsDistanceM)) ? Number(r.gpsDistanceM) : 0;
         const gpsTime = Number.isFinite(Number(r.gpsTimeSec)) ? Number(r.gpsTimeSec) : 0;
 
+        const rawGear = Number(r.gear);
+        const gearVal = Number.isFinite(rawGear) ? rawGear : (kph < -0.5 ? -1 : (kph > 1 ? 1 : 0));
+        const parkingBrakeVal = Boolean(r.parkingBrake);
+
         return {
             system: {
                 gameRunning: true,
@@ -90,12 +94,12 @@
                 electricEnabled: true,
                 engineEnabled: true,
                 speed: { ms: kph / 3.6, kph, mph: kph * 0.621371 },
-                gear: { selected: kph > 1 ? 1 : 0, displayed: kph > 1 ? 1 : 0 },
-                rpm: kph > 1 ? 1100 : 600,
+                gear: { selected: gearVal, displayed: gearVal },
+                rpm: Math.abs(kph) > 1 ? 1100 : 600,
                 fuel: { amount: 0, capacity: 0, avgConsumption: 0, range: 0, warning: false },
                 adblue: { amount: 0, capacity: 0, warning: false },
                 brake: {
-                    parkingBrake: false, motorBrake: false, retarderLevel: 0,
+                    parkingBrake: parkingBrakeVal, motorBrake: false, retarderLevel: 0,
                     airPressure: 0, airPressureWarning: false, airPressureEmergencyWarning: false,
                     brakeTemperature: 0
                 },
@@ -148,9 +152,9 @@
                 source: { city: '', cityId: '', company: '', companyId: '' },
                 destination: {
                     city: r.jobDestCity || '',
-                    cityId: '',
+                    cityId: r.jobDestCityId || '',
                     company: r.jobDestCompany || '',
-                    companyId: ''
+                    companyId: r.jobDestCompanyId || ''
                 },
                 deliveryTime: { value: 0, remainingMin: 0 }
             },

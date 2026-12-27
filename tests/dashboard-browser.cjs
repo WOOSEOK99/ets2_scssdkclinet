@@ -328,6 +328,9 @@ async function test() {
     if (isNomap) {
         await wait(() => evaluate("document.getElementById('map-version').textContent === 'ATS · 지도 미생성'"), 'ATS nomap version text did not render');
         assert.match(await evaluate("document.getElementById('map-availability').textContent"), /ATS 지도 데이터가 없습니다/);
+        assert.equal(await evaluate("document.getElementById('nav-drawer-toggle').textContent"), '목적지 검색');
+        assert.equal(await evaluate("document.getElementById('map-track-btn').textContent"), '차량 따라가기');
+        assert.equal(await evaluate("document.getElementById('nav-auto-cargo').checked"), true);
         await evaluate("document.getElementById('nav-drawer-toggle').click();");
         assert.equal(await evaluate("document.getElementById('nav-drawer').hidden"), false);
         assert.match(await evaluate("document.getElementById('nav-poi-notice').textContent"), /지도 관리/);
@@ -372,10 +375,12 @@ async function test() {
         // Verify HEAD's design reset button & design panel remain intact
         assert.ok(await evaluate("!!document.getElementById('layout-reset-design')"));
         // Verify zoom clamping & tracking toggle labels
+        assert.equal(await evaluate("document.getElementById('nav-drawer-toggle').textContent"), '목적지 검색');
+        assert.equal(await evaluate("document.getElementById('nav-auto-cargo').checked"), true);
         await evaluate("document.getElementById('map-zoom-in').click(); document.getElementById('map-track-btn').click();");
-        assert.equal(await evaluate("document.getElementById('map-track-btn').textContent"), '추적 해제');
+        assert.equal(await evaluate("document.getElementById('map-track-btn').textContent"), '따라가기 해제');
         await evaluate("document.getElementById('map-track-btn').click();");
-        assert.equal(await evaluate("document.getElementById('map-track-btn').textContent"), '추적 중');
+        assert.equal(await evaluate("document.getElementById('map-track-btn').textContent"), '차량 따라가기');
         // Verify disconnect/reconnect preserves UI cleanly
         await evaluate("DashboardNavigation.update(null);");
         assert.match(await evaluate("document.getElementById('map-availability').textContent"), /재연결/);
@@ -434,9 +439,9 @@ async function test() {
                 const searchRes = document.getElementById('nav-search-results').querySelector('button');
                 if (searchRes) { searchRes.click(); document.getElementById('nav-click-dest').click(); }
                 await new Promise(r => setTimeout(r, 120));
-                // Start guidance
+                // Guidance starts automatically; verify pause/resume toggle
                 const guideBtn = document.getElementById('nav-guide-toggle');
-                if (!guideBtn.disabled) guideBtn.click();
+                if (!guideBtn.disabled && guideBtn.textContent === '안내 중지') { guideBtn.click(); guideBtn.click(); }
                 updateUI(makeFrame(100, 0, 0.75, 60));
                 const selfAt100 = document.getElementById('nav-self-distance').textContent;
                 const gpsAt100 = document.getElementById('nav-distance').textContent;
@@ -522,7 +527,21 @@ async function test() {
                     const btn = document.getElementById('nav-search-results').querySelector('button');
                     if (btn) { btn.click(); document.getElementById('nav-click-dest').click(); }
                     await new Promise(r => setTimeout(r, 150));
-                    document.getElementById('nav-guide-toggle').click();
+                    // Guidance should auto-start; test manual pause -> resume
+                    const guideBtn = document.getElementById('nav-guide-toggle');
+                    const autoStarted = guideBtn.textContent === '안내 중지';
+                    guideBtn.click();
+                    const pausedLabel = guideBtn.textContent;
+                    guideBtn.click();
+                    const resumedLabel = guideBtn.textContent;
+                    // Manual route protection: cargo change must NOT overwrite manual destination
+                    const manualDestBefore = DashboardNavigation.getState().destination?.label;
+                    const cargoFrame = makeFrame(100, 0, 0.75, 60);
+                    cargoFrame.job.onJob = true;
+                    cargoFrame.job.destination = { city: 'Berlin', cityId: 'berlin', company: '', companyId: '' };
+                    updateUI(cargoFrame);
+                    const manualPreserved = DashboardNavigation.getState().destination?.source === 'manual' && DashboardNavigation.getState().destination?.label === manualDestBefore;
+                    const returnBtnVisible = !document.getElementById('nav-cargo-return').hidden;
                     updateUI(makeFrame(100, 0, 0.75, 60));
                     const selfAt100 = document.getElementById('nav-self-distance').textContent;
                     const gpsAt100 = document.getElementById('nav-distance').textContent;
@@ -530,19 +549,37 @@ async function test() {
                     const laneHidden = document.getElementById('nav-lane-strip').hidden;
                     updateUI(makeFrame(500, 0, 0.75, 60));
                     const selfAt500 = document.getElementById('nav-self-distance').textContent;
+                    // Advance past initial 10s cooldown (from earlier test position_jump) before testing lateral_deviation reroute
+                    fakeNow += 11000;
                     updateUI(makeFrame(500, 120, 0.75, 60));
                     fakeNow += 3600;
                     updateUI(makeFrame(500, 120, 0.75, 60));
                     await new Promise(r => setTimeout(r, 150));
                     const rerouteCalls = routeCalls.filter(u => u.includes('reroute=1') && u.includes('cause=lateral_deviation'));
+                    // Verify persistent cooldown across tracker recreation blocks immediate duplicate reroute
+                    fakeNow += 3600;
+                    updateUI(makeFrame(500, 120, 0.75, 60));
+                    await new Promise(r => setTimeout(r, 80));
+                    const rerouteCallsAfterCooldownCheck = routeCalls.filter(u => u.includes('reroute=1') && u.includes('cause=lateral_deviation'));
                     const countBeforeDisc = routeCalls.length;
                     DashboardNavigation.update(null);
                     updateUI(makeFrame(520, 0, 0.75, 60));
                     await new Promise(r => setTimeout(r, 80));
                     const preserved = Boolean(DashboardNavigation.getState().activeRoute) && DashboardNavigation.getState().guidanceActive;
                     const countAfterRec = routeCalls.length;
+                    // Test cargo return -> cargo end auto cleanup
+                    const fJob = makeFrame(520, 0, 0.75, 60);
+                    fJob.job.onJob = true; fJob.job.destination = { city: 'Berlin', cityId: 'berlin', company: '', companyId: '' };
+                    updateUI(fJob);
+                    document.getElementById('nav-cargo-return').click();
+                    await new Promise(r => setTimeout(r, 100));
+                    const cargoActiveAfterReturn = DashboardNavigation.getState().destination?.source === 'cargo';
+                    const fEnd = makeFrame(520, 0, 0.75, 60);
+                    fEnd.job.onJob = false; fEnd.events.jobDelivered = true;
+                    updateUI(fEnd);
+                    const cargoClearedAfterEnd = !DashboardNavigation.getState().destination && !DashboardNavigation.getState().activeRoute;
                     DashboardNavigation.clearRoute(true);
-                    return { selfAt100, selfAt500, gpsAt100, bannerText, laneHidden, rerouteCount: rerouteCalls.length, preserved, extraCallsOnReconnect: countAfterRec - countBeforeDisc, totalRouteCalls: routeCalls.length };
+                    return { autoStarted, pausedLabel, resumedLabel, manualPreserved, returnBtnVisible, cargoActiveAfterReturn, cargoClearedAfterEnd, selfAt100, selfAt500, gpsAt100, bannerText, laneHidden, rerouteCount: rerouteCalls.length, rerouteAfterCooldownCheck: rerouteCallsAfterCooldownCheck.length, preserved, extraCallsOnReconnect: countAfterRec - countBeforeDisc, totalRouteCalls: routeCalls.length };
                 } finally {
                     window.fetch = origFetch;
                     Date.now = origNow;
@@ -552,12 +589,20 @@ async function test() {
                 }
             })()`);
             console.log('Drive check (graph stub):', JSON.stringify(driveWithGraph));
+            assert.equal(driveWithGraph.autoStarted, true);
+            assert.equal(driveWithGraph.pausedLabel, '안내 재개');
+            assert.equal(driveWithGraph.resumedLabel, '안내 중지');
+            assert.equal(driveWithGraph.manualPreserved, true);
+            assert.equal(driveWithGraph.returnBtnVisible, true);
+            assert.equal(driveWithGraph.cargoActiveAfterReturn, true);
+            assert.equal(driveWithGraph.cargoClearedAfterEnd, true);
             assert.equal(driveWithGraph.selfAt100, '36.1 km');
             assert.equal(driveWithGraph.selfAt500, '28.5 km');
             assert.equal(driveWithGraph.gpsAt100, '82.0 km');
             assert.equal(driveWithGraph.bannerText, '우회전');
             assert.equal(driveWithGraph.laneHidden, true);
             assert.equal(driveWithGraph.rerouteCount, 1);
+            assert.equal(driveWithGraph.rerouteAfterCooldownCheck, 1);
             assert.equal(driveWithGraph.preserved, true);
             assert.equal(driveWithGraph.extraCallsOnReconnect, 0);
         }

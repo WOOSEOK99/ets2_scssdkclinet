@@ -309,24 +309,67 @@ try {
     $rAts = $router.Route('ATS', $ptsAts, 'highway', $null) | ConvertFrom-Json
     Assert ($rAts.ok -and $rAts.mapScale -eq 20 -and $rAts.totalDistanceM -eq 20000) 'ATS 1:20 scale detection'
 
+    # Segment snapping, heading bias, and city 1:3 + highway 1:19 mixed scale (without distorting A* path choice)
+    $segStage = Join-Path $temp 'stage-seg'
+    New-Item -ItemType Directory -Path (Join-Path $segStage 'tiles/0/0') -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $segStage 'metadata.json'), '{"schemaVersion":2,"source":"generated","game":"ETS2","gameVersion":"seg-test","hasRoadGraph":true}')
+    [IO.File]::WriteAllText((Join-Path $segStage 'cities.json'), '{"source":"generated","game":"ETS2","cities":[{"id":"testcity","name":"TestCity","x":0,"z":0}]}')
+    [IO.File]::WriteAllText((Join-Path $segStage 'pois.json'), '{"source":"generated","game":"ETS2","companies":[],"facilities":[]}')
+    [IO.File]::WriteAllText((Join-Path $segStage 'tiles/0/0/0.png'), 'png')
+    $segGraph = @'
+{
+  "schemaVersion": 1, "game": "ETS2", "gameVersion": "seg-test",
+  "nodes": [
+    [0, 0, 0],
+    [1000, 0, 0],
+    [2000, 0, 0],
+    [1000, 2000, 0],
+    [2000, 2000, 0]
+  ],
+  "edges": [
+    [0, 1, 1000, 2, 0, 82, 43.9],
+    [1, 0, 1000, 2, 0, 82, 43.9],
+    [1, 2, 1000, 2, 0, 82, 43.9],
+    [0, 3, 2236, 0, 0, 50, 161.0],
+    [3, 4, 1000, 0, 0, 50, 72.0],
+    [4, 2, 2236, 0, 0, 50, 161.0]
+  ]
+}
+'@
+    [IO.File]::WriteAllText((Join-Path $segStage 'road-graph.json'), $segGraph)
+    $segMgr = $mapCtor.Invoke([object[]]@($null, (Join-Path $temp 'seg-maps').PSObject.BaseObject, $Overlay.PSObject.BaseObject, 'missing-generator.exe'))
+    $segMgr.PromoteStaging('ETS2', $segStage)
+    $segRouter = $routerCtor.Invoke([object[]]@($segMgr))
+    $ptsMid = [Collections.Generic.List[ValueTuple[double, double]]]::new()
+    $ptsMid.Add([ValueTuple[double, double]]::new(500, 15))
+    $ptsMid.Add([ValueTuple[double, double]]::new(2000, 0))
+    # Heading East = 0.75 turns (-sin(3pi/2)=1, -cos=0)
+    $rMid = $segRouter.Route('ETS2', $ptsMid, 'highway', 0.75) | ConvertFrom-Json
+    Assert ($rMid.ok -and $rMid.startSnapType -eq 'segment' -and $rMid.startSnapErrorM -le 16) "segment mid-edge snap expected <=16m, got $($rMid.startSnapType)/$($rMid.startSnapErrorM)"
+    Assert ($rMid.scaleSource -eq 'city_poi_zones' -and $rMid.cityWorldM -gt 0 -and $rMid.highwayWorldM -gt 1400) "mixed city 1:3 / highway 1:19 scale expected, got src=$($rMid.scaleSource) city=$($rMid.cityWorldM) hw=$($rMid.highwayWorldM)"
+    # Edge 0->1 midpoint=(500,0) is <=1200m from city(0,0) => 1:3 (500m * 3 = 1500m); edge 1->2 midpoint=(1500,0) is >1200m => 1:19 (1000m * 19 = 19000m) => total 20500m
+    Assert ([Math]::Abs($rMid.totalDistanceM - 20500) -le 50) "expected mixed scaled distance ~20500m, got $($rMid.totalDistanceM)"
+
     # Real ETS2 1.62.4.2 road graph spot-check (if locally generated)
     $realGraphPath = Join-Path $env:LOCALAPPDATA 'ETSTelemetryDashboard\maps\ets2\current\road-graph.json'
     if (Test-Path $realGraphPath) {
         $realMgr = $mapCtor.Invoke([object[]]@($null, (Join-Path $env:LOCALAPPDATA 'ETSTelemetryDashboard\maps').PSObject.BaseObject, $Overlay.PSObject.BaseObject, 'missing-generator.exe'))
         $realRouter = $routerCtor.Invoke([object[]]@($realMgr))
         $realPairs = @(
-            @{ Name = 'Berlin -> Hamburg'; From = @(10070.25, -9794.41); To = @(-1689.94, -16355.5) },
-            @{ Name = 'Calais -> Dover'; From = @(-30340.4, -5005.64); To = @(-33321.95, -7904.36) },
-            @{ Name = 'London -> Amsterdam'; From = @(-39546.87, -11584.21); To = @(-19042.08, -11328.3) }
+            @{ Name = 'Berlin -> Hamburg'; From = @(10070.25, -9794.41); To = @(-1689.94, -16355.5); H = $null },
+            @{ Name = 'Calais -> Dover'; From = @(-30340.4, -5005.64); To = @(-33321.95, -7904.36); H = $null },
+            @{ Name = 'London -> Amsterdam'; From = @(-39546.87, -11584.21); To = @(-19042.08, -11328.3); H = $null },
+            @{ Name = 'Magdeburg -> Hamburg DFH'; From = @(2530.13, -8768.6); To = @(-1233.44, -16521.62); H = 0.17952 },
+            @{ Name = 'Erfurt -> Frankfurt Sanbuilders'; From = @(1321.7, -2832.31); To = @(-6372.4, 2821.9); H = 0.71503 }
         )
         foreach ($pair in $realPairs) {
             $rp = [Collections.Generic.List[ValueTuple[double, double]]]::new()
             $rp.Add([ValueTuple[double, double]]::new($pair.From[0], $pair.From[1]))
             $rp.Add([ValueTuple[double, double]]::new($pair.To[0], $pair.To[1]))
-            $rr = $realRouter.Route('ETS2', $rp, 'highway', $null) | ConvertFrom-Json
+            $rr = $realRouter.Route('ETS2', $rp, 'highway', $pair.H) | ConvertFrom-Json
             Assert ($rr.ok) "real ETS2 route $($pair.Name)"
-            Write-Host ("  REAL ROUTE {0}: scale={1}, dist={2:F1} km (world {3:F1} km), gameEta={4:F0} min, realEta={5:F1} min, ferry={6}, train={7}, maneuvers={8}, compute={9} ms" -f `
-                $pair.Name, $rr.scaleLabel, ($rr.totalDistanceM/1000), ($rr.worldDistanceM/1000), ($rr.totalTimeSec/60), ($rr.realTimeSec/60), $rr.ferryCount, $rr.trainCount, $rr.maneuvers.Count, $rr.computeMs)
+            Write-Host ("  REAL ROUTE {0}: scale={1} ({2}), snap=({3}/{4}m, {5}/{6}m), dist={7:F1} km (world {8:F1} km, city {9:F0}m), gameEta={10:F0} min, realEta={11:F1} min, ferry={12}, train={13}, compute={14} ms" -f `
+                $pair.Name, $rr.scaleLabel, $rr.scaleSource, $rr.startSnapType, $rr.startSnapErrorM, $rr.endSnapType, $rr.endSnapErrorM, ($rr.totalDistanceM/1000), ($rr.worldDistanceM/1000), $rr.cityWorldM, ($rr.totalTimeSec/60), ($rr.realTimeSec/60), $rr.ferryCount, $rr.trainCount, $rr.computeMs)
         }
     }
 
@@ -345,13 +388,15 @@ try {
         $navLogger.LogRoute(@{ game = 'ETS2'; ok = $true; computeMs = 12.3; totalDistanceM = 325000; mode = 'highway' }, $t0.AddMilliseconds(1200))
         $navLogger.LogTelemetryEvent('sdk_connected', 'ETS2', @{ test = $true }, $t0.AddMilliseconds(1250))
         $navLogger.LogError('smoke_test', 'mock error', $t0.AddMilliseconds(1300))
+        $navLogger.LogClientEvent([Newtonsoft.Json.Linq.JObject]::Parse('{"type":"cargo_match","game":"ETS2","matchType":"exact","city":"Hamburg","company":"DFH"}'), $t0.AddMilliseconds(1350)) | Out-Null
         Invoke-Private $navLogger 'FlushForTest' @(3000)
 
         $lStatus = $navLogger.GetStatus() | ConvertTo-Json -Depth 6 | ConvertFrom-Json
         Assert ($lStatus.fileCount -eq 1 -and $lStatus.sessions.Count -eq 1) 'date/session JSONL file created'
         $sessionText = $navLogger.ReadSession($lStatus.sessions[0].relativePath)
         $sessionLines = @($sessionText -split "`r?`n" | Where-Object { $_.Trim().Length -gt 0 })
-        Assert ($sessionLines.Count -eq 5) "expected 5 JSONL lines (2 drive + route + telemetry + error), got $($sessionLines.Count)"
+        Assert ($sessionLines.Count -eq 6) "expected 6 JSONL lines (2 drive + route + telemetry + error + cargo_match), got $($sessionLines.Count)"
+        Assert ($sessionText.Contains('"cargo_match"') -and $sessionText.Contains('"parkingBrake"') -and $sessionText.Contains('"jobDestCityId"')) 'new diagnostic fields present'
 
         # Test retention: old closed file (>14 days) and byte limit
         $oldDir = Join-Path $logsRoot '2020-01-01'

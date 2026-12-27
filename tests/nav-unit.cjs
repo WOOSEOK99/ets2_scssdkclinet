@@ -243,4 +243,124 @@ const NavReplay = require('../overlay/nav-replay.js');
     assert.equal(stopped, true);
 }
 
-console.log('PASS: nav-unit.cjs (projection, POI, scaled guidance, wrong-dir/pause freeze, lane validation, replay).');
+// 8. Regression: cargo destination cross-city mismatch blocking, umlaut/multi-word city matching
+{
+    const idx = NavPoi.buildIndex(
+        {
+            source: 'generated',
+            cities: [
+                { id: 'Hamburg', name: 'Hamburg', country: 'Germany', x: -1689.94, z: -16355.5 },
+                { id: 'Frankfurt am Main', name: 'Frankfurt am Main', country: 'Germany', x: -5583.61, z: 2497.17 },
+                { id: 'München', name: 'Munich', country: 'Germany', x: 1000, z: 2000 },
+                { id: 'Nürnberg', name: 'Nuremberg', country: 'Germany', x: 1500, z: 7500 },
+                { id: 'Köln', name: 'Cologne', country: 'Germany', x: -12000, z: -2000 }
+            ]
+        },
+        {
+            source: 'generated',
+            companies: [
+                { id: 'trameri', name: 'Trameri', cityId: 'Köln', city: 'Cologne', x: -12100, z: -2050 },
+                { id: 'dfh', name: 'Deutsche Frachthäfen', cityId: 'Hamburg', city: 'Hamburg', x: -1233.44, z: -16521.62 },
+                { id: 'sanbuild_cem', name: 'Sanbuilders', cityId: 'Frankfurt am Main', city: 'Frankfurt am Main', x: -6372.4, z: 2821.9 }
+            ],
+            facilities: []
+        }
+    );
+    // City exists (Hamburg), company (Trameri) only exists in Köln -> MUST fall back to Hamburg city center, NOT Köln!
+    const mismatch = NavPoi.matchCargoDestination(idx, {
+        onJob: true,
+        destination: { cityId: 'hamburg', city: 'Hamburg', companyId: 'trameri', company: 'Trameri' }
+    }, { x: -12000, z: -2000 });
+    assert.equal(mismatch.matchType, 'city');
+    assert.equal(mismatch.target.id, 'Hamburg');
+
+    // Unknown city with known company -> MUST return null (never steal another city's company)
+    const unknownCity = NavPoi.matchCargoDestination(idx, {
+        onJob: true,
+        destination: { cityId: 'atlantis', city: 'Atlantis', companyId: 'dfh', company: 'Deutsche Frachthäfen' }
+    }, { x: 0, z: 0 });
+    assert.equal(unknownCity, null);
+
+    // Multi-word city token & umlaut transliteration
+    const frankfurt = NavPoi.matchCargoDestination(idx, {
+        onJob: true,
+        destination: { cityId: 'frankfurt', city: 'Frankfurt am Main', companyId: '', company: 'Sanbuilders' }
+    });
+    assert.equal(frankfurt.matchType, 'exact');
+    assert.equal(frankfurt.target.id, 'sanbuild_cem');
+    assert.equal(NavPoi.resolveDestinationCity(idx, 'muenchen', '')?.id, 'München');
+    assert.equal(NavPoi.resolveDestinationCity(idx, 'nuernberg', '')?.id, 'Nürnberg');
+    assert.equal(NavPoi.resolveDestinationCity(idx, 'koeln', '')?.id, 'Köln');
+}
+
+// 9. Regression: persistent reroute cooldown across tracker recreation, stop/park/reverse suppression, same-spot, hysteresis, dual carriageway heading
+{
+    const route = {
+        ok: true,
+        totalDistanceM: 19000,
+        worldDistanceM: 1000,
+        totalTimeSec: 950,
+        polyline: [[0, 0, 0], [1000, 0, 0]],
+        maneuvers: [{ type: 'arrive', label: '목적지 도착', x: 1000, z: 0, atDistanceM: 19000, atWorldDistanceM: 1000 }]
+    };
+    const sig1 = NavGuidance.computeRouteSignature(route);
+    assert.ok(sig1.includes('0,0->1000,0'));
+
+    // Stopped / parkingBrake / reversing / paused suppress off-route duration and reroute
+    const trSup = NavGuidance.createTracker(route, { rerouteCooldownMs: 10000, sameSpotRadiusM: 35 });
+    assert.equal(trSup.update({ x: 300, z: 120, speedKph: 0, signedSpeedKph: 0, gear: 0, parkingBrake: false, paused: false }, 1000).suppressionReason, 'stopped');
+    const sup2 = trSup.update({ x: 300, z: 120, speedKph: 0, signedSpeedKph: 0, gear: 0, parkingBrake: false, paused: false }, 6000);
+    assert.equal(sup2.shouldReroute, false);
+    assert.equal(sup2.offRouteSec, 0);
+    const supPark = trSup.update({ x: 300, z: 120, speedKph: 10, signedSpeedKph: 10, gear: 1, parkingBrake: true, paused: false }, 7000);
+    assert.equal(supPark.suppressionReason, 'parking_brake');
+    assert.equal(supPark.shouldReroute, false);
+    const supRev = trSup.update({ x: 300, z: 120, speedKph: 15, signedSpeedKph: -15, gear: -1, parkingBrake: false, paused: false }, 8000);
+    assert.equal(supRev.suppressionReason, 'reversing');
+    assert.equal(supRev.shouldReroute, false);
+
+    // Moving forward triggers reroute once, then recreating tracker with preserved state blocks immediate repeat
+    trSup.update({ x: 300, z: 120, speedKph: 50, signedSpeedKph: 50, gear: 4, parkingBrake: false, paused: false }, 10000);
+    const rer1 = trSup.update({ x: 300, z: 120, speedKph: 50, signedSpeedKph: 50, gear: 4, parkingBrake: false, paused: false }, 13500);
+    assert.equal(rer1.shouldReroute, true);
+    const savedState = trSup.getRerouteState();
+
+    const trNew = NavGuidance.createTracker(route, {
+        rerouteCooldownMs: 10000,
+        sameSpotRadiusM: 35,
+        initialLastRerouteAt: savedState.lastRerouteAt,
+        initialLastReroutePos: savedState.lastReroutePos
+    });
+    trNew.update({ x: 305, z: 120, speedKph: 50, signedSpeedKph: 50, gear: 4, parkingBrake: false, paused: false }, 14000);
+    const blockedCooldown = trNew.update({ x: 305, z: 120, speedKph: 50, signedSpeedKph: 50, gear: 4, parkingBrake: false, paused: false }, 17500);
+    assert.equal(blockedCooldown.shouldReroute, false);
+    assert.equal(blockedCooldown.suppressionReason, 'cooldown');
+
+    const blockedSameSpot = trNew.update({ x: 310, z: 120, speedKph: 50, signedSpeedKph: 50, gear: 4, parkingBrake: false, paused: false }, 25000);
+    assert.equal(blockedSameSpot.shouldReroute, false);
+    assert.equal(blockedSameSpot.suppressionReason, 'same_position');
+
+    const allowedMoved = trNew.update({ x: 380, z: 120, speedKph: 50, signedSpeedKph: 50, gear: 4, parkingBrake: false, paused: false }, 26000);
+    assert.equal(allowedMoved.shouldReroute, true);
+
+    // Hysteresis: enter >75m, stay off_route at 60m, recover <=55m
+    const trHys = NavGuidance.createTracker(route);
+    assert.equal(trHys.update({ x: 400, z: 80, speedKph: 60 }, 1000).status, 'off_route');
+    assert.equal(trHys.update({ x: 400, z: 60, speedKph: 60 }, 2000).status, 'off_route');
+    assert.equal(trHys.update({ x: 400, z: 50, speedKph: 60 }, 3000).status, 'guiding');
+
+    // NavReplay backwards & new fields compatibility (cargo_match, gear, parkingBrake, cityId/companyId)
+    const newLog = [
+        JSON.stringify({ sessionId: 's2', ms: 1000, type: 'cargo_match', game: 'ETS2', matchType: 'exact', city: 'Hamburg', company: 'DFH' }),
+        JSON.stringify({ sessionId: 's2', ms: 2000, type: 'drive', game: 'ETS2', x: 10, y: 0, z: 20, heading: 0.2, speedKph: -8, gear: -1, parkingBrake: true, onJob: true, jobDestCity: 'Hamburg', jobDestCityId: 'hamburg', jobDestCompany: 'DFH', jobDestCompanyId: 'dfh' })
+    ].join('\n');
+    const parsedNew = NavReplay.parseJsonl(newLog);
+    assert.equal(parsedNew.events.filter(e => e.type === 'cargo_match').length, 1);
+    const nf = NavReplay.buildTelemetryFrame(parsedNew.driveFrames[0], 'ETS2');
+    assert.equal(nf.truck.gear.selected, -1);
+    assert.equal(nf.truck.brake.parkingBrake, true);
+    assert.equal(nf.job.destination.cityId, 'hamburg');
+    assert.equal(nf.job.destination.companyId, 'dfh');
+}
+
+console.log('PASS: nav-unit.cjs (projection, POI, cargo matching, scaled guidance, suppression/cooldown/hysteresis, lane validation, replay).');

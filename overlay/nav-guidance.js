@@ -59,16 +59,36 @@
         };
     }
 
+    function computeRouteSignature(route) {
+        if (!route || !route.ok || !Array.isArray(route.polyline) || route.polyline.length < 2) return '';
+        const p0 = route.polyline[0];
+        const pn = route.polyline[route.polyline.length - 1];
+        const sx = Math.round(Number(p0[0]) / 5) * 5;
+        const sz = Math.round(Number(p0[1]) / 5) * 5;
+        const ex = Math.round(Number(pn[0]) / 5) * 5;
+        const ez = Math.round(Number(pn[1]) / 5) * 5;
+        const worldDist = Number.isFinite(Number(route.worldDistanceM)) ? Number(route.worldDistanceM) : 0;
+        const mCount = Array.isArray(route.maneuvers) ? route.maneuvers.length : 0;
+        return `${sx},${sz}->${ex},${ez}|w${Math.round(worldDist / 10)}|m${mCount}`;
+    }
+
     function createTracker(route, opts) {
         if (!route || !route.ok || !Array.isArray(route.polyline) || route.polyline.length < 2) return null;
         const cfg = Object.assign({
             offRouteThresholdM: 75,
+            recoverThresholdM: 55,
             offRouteDurationMs: 3000,
             rerouteCooldownMs: 5000,
             waypointRadiusM: 60,
             arriveRadiusM: 80,
-            wrongDirSpeedKph: 15,
-            wrongDirDotThreshold: -0.5,
+            minRerouteSpeedKph: 5,
+            wrongDirSpeedKph: 20,
+            wrongDirDotThreshold: -0.55,
+            wrongDirMinSegLenM: 6,
+            wrongDirEndMarginWorldM: 35,
+            sameSpotRadiusM: 0,
+            initialLastRerouteAt: -Infinity,
+            initialLastReroutePos: null,
             maneuverPassMarginWorldM: 18
         }, opts || {});
 
@@ -102,7 +122,10 @@
         let offRouteSince = null;
         let offRouteReason = null;
         let lastPauseAt = null;
-        let lastRerouteAt = -Infinity;
+        let lastRerouteAt = Number.isFinite(cfg.initialLastRerouteAt) ? cfg.initialLastRerouteAt : -Infinity;
+        let lastReroutePos = (cfg.initialLastReroutePos && Number.isFinite(cfg.initialLastReroutePos.x) && Number.isFinite(cfg.initialLastReroutePos.z))
+            ? { x: cfg.initialLastReroutePos.x, z: cfg.initialLastReroutePos.z }
+            : null;
         let arrived = false;
         const passedWaypoints = new Set();
 
@@ -125,20 +148,55 @@
             };
         }
 
-        function findClosest(px, pz) {
+        function scoreCandidate(cand, truckDir) {
+            let score = cand.lateralErrorM;
+            if (truckDir && cand.segLen >= 1.0 && (cand.flag || 0) === 0) {
+                const dot = (truckDir.dx * cand.segDx + truckDir.dz * cand.segDz) / cand.segLen;
+                // Only tie-break segments that are very close in lateral distance (e.g., dual carriageway / overpass).
+                if (dot > 0) score -= Math.min(12, dot * 12);
+            }
+            return score;
+        }
+
+        function findClosest(px, pz, heading) {
+            const hasHeading = Number.isFinite(heading);
+            let truckDir = null;
+            if (hasHeading) {
+                const rad = heading * Math.PI * 2;
+                truckDir = { dx: -Math.sin(rad), dz: -Math.cos(rad) };
+            }
+
             // Search window around previous match first to avoid highway loop/overpass jumps.
             const start = Math.max(0, lastSegIndex - 8);
             const end = Math.min(n - 2, lastSegIndex + 40);
-            let best = null;
+            let bestRaw = null;
+            const near = [];
             for (let i = start; i <= end; i++) {
                 const cand = projectOntoSegment(px, pz, i);
-                if (!best || cand.lateralErrorM < best.lateralErrorM) best = cand;
+                if (!bestRaw || cand.lateralErrorM < bestRaw.lateralErrorM) bestRaw = cand;
+                if (cand.lateralErrorM <= 120) near.push(cand);
             }
-            if (!best || best.lateralErrorM > 100) {
+            if (!bestRaw || bestRaw.lateralErrorM > 100) {
                 for (let i = 0; i < n - 1; i++) {
                     if (i >= start && i <= end) continue;
                     const cand = projectOntoSegment(px, pz, i);
-                    if (!best || cand.lateralErrorM < best.lateralErrorM) best = cand;
+                    if (!bestRaw || cand.lateralErrorM < bestRaw.lateralErrorM) bestRaw = cand;
+                    if (cand.lateralErrorM <= 120) near.push(cand);
+                }
+            }
+            if (!bestRaw || !truckDir || near.length <= 1) return bestRaw;
+
+            // Consider only segments within 20m of the closest lateral distance for heading tie-break.
+            const cutoff = bestRaw.lateralErrorM + 20;
+            let best = bestRaw;
+            let bestScore = scoreCandidate(bestRaw, truckDir);
+            for (let i = 0; i < near.length; i++) {
+                const cand = near[i];
+                if (cand.lateralErrorM > cutoff) continue;
+                const sc = scoreCandidate(cand, truckDir);
+                if (sc < bestScore) {
+                    bestScore = sc;
+                    best = cand;
                 }
             }
             return best;
@@ -148,6 +206,13 @@
             offRouteSince = null;
             offRouteReason = null;
             lastPauseAt = null;
+        }
+
+        function getRerouteState() {
+            return {
+                lastRerouteAt,
+                lastReroutePos: lastReroutePos ? { x: lastReroutePos.x, z: lastReroutePos.z } : null
+            };
         }
 
         function interpolateAlong(proj) {
@@ -182,15 +247,48 @@
             };
         }
 
-        function isWrongDirection(pos, proj) {
+        function computeLocalTangent(proj) {
+            if (proj.segLen >= cfg.wrongDirMinSegLenM) {
+                return { dx: proj.segDx, dz: proj.segDz, len: proj.segLen };
+            }
+            // Average forward across short prefab segments up to ~15m to avoid tangent noise.
+            const sx = poly[proj.segIndex][0];
+            const sz = poly[proj.segIndex][1];
+            let ex = poly[proj.segIndex + 1][0];
+            let ez = poly[proj.segIndex + 1][1];
+            let accum = proj.segLen;
+            for (let i = proj.segIndex + 1; i < n - 1 && accum < 15; i++) {
+                if ((poly[i + 1][2] || 0) > 0) break;
+                const dx = poly[i + 1][0] - poly[i][0];
+                const dz = poly[i + 1][1] - poly[i][1];
+                accum += Math.hypot(dx, dz);
+                ex = poly[i + 1][0];
+                ez = poly[i + 1][1];
+            }
+            const tx = ex - sx;
+            const tz = ez - sz;
+            return { dx: tx, dz: tz, len: Math.hypot(tx, tz) };
+        }
+
+        function isWrongDirection(pos, proj, isReversing, isParkedOrStopped) {
+            if (isReversing || isParkedOrStopped) return false;
             if (!Number.isFinite(pos.heading) || !Number.isFinite(pos.speedKph)) return false;
-            if (pos.speedKph < cfg.wrongDirSpeedKph || proj.segLen < 1.0) return false;
+            if (Math.abs(pos.speedKph) < cfg.wrongDirSpeedKph) return false;
             // Ignore ferry/train segments where heading may not match water/rail tangent.
             if ((proj.flag || 0) > 0) return false;
+            // Avoid false wrong-direction alerts during start/end yard maneuvers on non-trivial routes.
+            if (totalWorldPolyDist > 120) {
+                const remainingWorldM = Math.max(0, totalWorldPolyDist - proj.alongWorldM);
+                if (proj.alongWorldM < cfg.wrongDirEndMarginWorldM || remainingWorldM < cfg.wrongDirEndMarginWorldM) {
+                    return false;
+                }
+            }
+            const tan = computeLocalTangent(proj);
+            if (tan.len < 1.0) return false;
             const rad = pos.heading * Math.PI * 2;
             const truckDx = -Math.sin(rad);
             const truckDz = -Math.cos(rad);
-            const dot = (truckDx * proj.segDx + truckDz * proj.segDz) / proj.segLen;
+            const dot = (truckDx * tan.dx + truckDz * tan.dz) / tan.len;
             return dot < cfg.wrongDirDotThreshold;
         }
 
@@ -213,22 +311,36 @@
                     laneGuidance: null,
                     passedWaypoints: [...passedWaypoints],
                     shouldReroute: false,
+                    suppressionReason: null,
                     offRouteSec: 0,
                     offRouteReason: null,
                     projectedPoint: [poly[n - 1][0], poly[n - 1][1]]
                 };
             }
 
-            // If paused, freeze offRouteSince duration so resuming doesn't falsely trigger reroute.
             const paused = pos.paused === true;
-            if (paused) {
+            const isReversing = (Number.isFinite(pos.gear) && pos.gear < 0) ||
+                (Number.isFinite(pos.signedSpeedKph) && pos.signedSpeedKph < -0.5);
+            const isParkingBrake = pos.parkingBrake === true;
+            const hasSpeed = Number.isFinite(pos.speedKph);
+            const isStopped = hasSpeed && Math.abs(pos.speedKph) < cfg.minRerouteSpeedKph;
+            const isParkedOrStopped = isParkingBrake || isStopped;
+
+            let suppressionReason = null;
+            if (paused) suppressionReason = 'paused';
+            else if (isParkingBrake) suppressionReason = 'parking_brake';
+            else if (isReversing) suppressionReason = 'reversing';
+            else if (isStopped) suppressionReason = 'stopped';
+
+            // Freeze off-route timer while paused/parked/reversing/stopped so resuming doesn't falsely reroute.
+            if (suppressionReason != null) {
                 if (lastPauseAt == null) lastPauseAt = now;
             } else if (lastPauseAt != null) {
                 if (offRouteSince != null) offRouteSince += Math.max(0, now - lastPauseAt);
                 lastPauseAt = null;
             }
 
-            const proj = findClosest(pos.x, pos.z);
+            const proj = findClosest(pos.x, pos.z, isReversing ? undefined : pos.heading);
             lastSegIndex = proj.segIndex;
 
             const interp = interpolateAlong(proj);
@@ -273,30 +385,54 @@
                     laneGuidance: null,
                     passedWaypoints: [...passedWaypoints],
                     shouldReroute: false,
+                    suppressionReason: null,
                     offRouteSec: 0,
                     offRouteReason: null,
                     projectedPoint: [proj.x, proj.z]
                 };
             }
 
-            // Check off-route persistence + cause + cooldown.
+            // Check off-route persistence + hysteresis + cause + cooldown + same-position suppression.
             let shouldReroute = false;
             let status = 'guiding';
             let offRouteSec = 0;
-            const lateralOff = proj.lateralErrorM > cfg.offRouteThresholdM;
-            const wrongDir = !lateralOff && isWrongDirection(pos, proj);
+            const lateralOff = offRouteReason === 'lateral_deviation'
+                ? proj.lateralErrorM > cfg.recoverThresholdM
+                : proj.lateralErrorM > cfg.offRouteThresholdM;
+            const wrongDir = !lateralOff && isWrongDirection(pos, proj, isReversing, isParkedOrStopped);
 
             if (lateralOff || wrongDir) {
                 const reason = lateralOff ? 'lateral_deviation' : 'wrong_direction';
-                if (offRouteSince == null) offRouteSince = now;
-                offRouteReason = reason;
-                const effectiveNow = paused && lastPauseAt != null ? lastPauseAt : now;
-                const elapsed = Math.max(0, effectiveNow - offRouteSince);
-                offRouteSec = elapsed / 1000;
-                status = 'off_route';
-                if (!paused && elapsed >= cfg.offRouteDurationMs && (now - lastRerouteAt) >= cfg.rerouteCooldownMs) {
-                    shouldReroute = true;
-                    lastRerouteAt = now;
+                if (suppressionReason != null) {
+                    // Do not accumulate off-route duration while paused, parked, stopped, or reversing.
+                    if (offRouteSince == null) {
+                        offRouteSec = 0;
+                    } else {
+                        const effectiveNow = lastPauseAt != null ? lastPauseAt : now;
+                        offRouteSec = Math.max(0, effectiveNow - offRouteSince) / 1000;
+                    }
+                    offRouteReason = reason;
+                    status = 'off_route';
+                } else {
+                    if (offRouteSince == null) offRouteSince = now;
+                    offRouteReason = reason;
+                    const elapsed = Math.max(0, now - offRouteSince);
+                    offRouteSec = elapsed / 1000;
+                    status = 'off_route';
+                    if (elapsed >= cfg.offRouteDurationMs) {
+                        const cooldownOk = (now - lastRerouteAt) >= cfg.rerouteCooldownMs;
+                        const sameSpot = cfg.sameSpotRadiusM > 0 && lastReroutePos != null &&
+                            Math.hypot(pos.x - lastReroutePos.x, pos.z - lastReroutePos.z) < cfg.sameSpotRadiusM;
+                        if (!cooldownOk) {
+                            suppressionReason = 'cooldown';
+                        } else if (sameSpot) {
+                            suppressionReason = 'same_position';
+                        } else {
+                            shouldReroute = true;
+                            lastRerouteAt = now;
+                            lastReroutePos = { x: pos.x, z: pos.z };
+                        }
+                    }
                 }
             } else {
                 offRouteSince = null;
@@ -344,6 +480,7 @@
                 laneGuidance: validateLaneGuidance(nextManeuver),
                 passedWaypoints: [...passedWaypoints],
                 shouldReroute,
+                suppressionReason,
                 offRouteSec,
                 offRouteReason,
                 projectedPoint: [proj.x, proj.z]
@@ -353,6 +490,7 @@
         return {
             update,
             resetTransient,
+            getRerouteState,
             formatDist,
             formatDuration,
             totalDistanceM: effTotalDist,
@@ -362,5 +500,5 @@
         };
     }
 
-    return { TURN_ICONS, formatDist, formatDuration, validateLaneGuidance, createTracker };
+    return { TURN_ICONS, formatDist, formatDuration, validateLaneGuidance, computeRouteSignature, createTracker };
 });

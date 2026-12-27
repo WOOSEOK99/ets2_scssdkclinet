@@ -139,10 +139,12 @@
             const g = lastGuidance;
             if (!g || g.status === 'idle') return ['대기', '—', '—', '—'];
             const scaleSuffix = g.scaleLabel ? ` (${g.scaleLabel})` : '';
-            const statusText = g.status === 'arrived' ? '자체 · 도착'
-                : g.status === 'off_route' ? '자체 · 이탈/재탐색'
-                : g.status === 'ready' ? `자체 · 대기${scaleSuffix}`
-                : `자체 · 안내 중${scaleSuffix}`;
+            const srcPrefix = g.destinationSource === 'cargo' ? '화물 자동' : g.destinationSource === 'manual' ? '수동' : '자체';
+            const statusText = g.status === 'arrived' ? `${srcPrefix} · 도착`
+                : g.pausedByUser ? `${srcPrefix} · 중지됨`
+                : g.status === 'off_route' ? `${srcPrefix} · 이탈/재탐색`
+                : g.status === 'ready' ? `${srcPrefix} · 대기${scaleSuffix}`
+                : `${srcPrefix} · 안내 중${scaleSuffix}`;
             const distText = window.NavGuidance ? window.NavGuidance.formatDist(g.remainingM) : '—';
             const transfer = `페리 ${g.ferryCount || 0} · 열차 ${g.trainCount || 0}`;
             return [statusText, g.destinationLabel || '—', distText, transfer];

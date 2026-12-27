@@ -66,7 +66,104 @@
 
     function normalize(str) {
         if (!str) return '';
-        return String(str).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+        return String(str)
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/ß/g, 'ss')
+            .replace(/[-_./,]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .toLowerCase()
+            .trim();
+    }
+
+    function transliterateGerman(str) {
+        if (!str) return '';
+        return String(str)
+            .replace(/ä/gi, 'ae')
+            .replace(/ö/gi, 'oe')
+            .replace(/ü/gi, 'ue')
+            .replace(/ß/g, 'ss')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[-_./,]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .toLowerCase()
+            .trim();
+    }
+
+    function foldGermanDigraphs(str) {
+        return normalize(str)
+            .replace(/ae/g, 'a')
+            .replace(/oe/g, 'o')
+            .replace(/ue/g, 'u')
+            .replace(/ss/g, 's');
+    }
+
+    function tokenKeys(str) {
+        if (!str) return [];
+        const n = normalize(str);
+        if (!n) return [];
+        const set = new Set([n]);
+        const t = transliterateGerman(str);
+        if (t) set.add(t);
+        const f = foldGermanDigraphs(str);
+        if (f) set.add(f);
+        return [...set];
+    }
+
+    function tokensMatch(a, b) {
+        if (!a || !b) return false;
+        const ka = tokenKeys(a);
+        const kb = new Set(tokenKeys(b));
+        return ka.some(k => kb.has(k));
+    }
+
+    function firstWord(str) {
+        const n = foldGermanDigraphs(str);
+        if (!n) return '';
+        return n.split(' ')[0] || '';
+    }
+
+    function resolveDestinationCity(index, cityId, cityName) {
+        if (!index || !Array.isArray(index.cities) || (!cityId && !cityName)) return null;
+        const queryTokens = new Set([...tokenKeys(cityId), ...tokenKeys(cityName)]);
+        if (queryTokens.size === 0) return null;
+
+        // 1. Exact match on city id / name / realName / token (normalized + umlaut transliteration)
+        for (const c of index.cities) {
+            const cKeys = [
+                ...tokenKeys(c.id),
+                ...tokenKeys(c.name),
+                ...tokenKeys(c.realName),
+                ...tokenKeys(c.token)
+            ];
+            if (cKeys.some(k => queryTokens.has(k))) return c;
+        }
+
+        // 2. First-word token match (e.g., 'frankfurt' -> 'Frankfurt am Main', 'newcastle' -> 'Newcastle-upon-Tyne')
+        const firstId = firstWord(cityId);
+        const firstName = firstWord(cityName);
+        if (firstId || firstName) {
+            const candidates = index.cities.filter(c => {
+                const cWords = new Set([firstWord(c.id), firstWord(c.name), firstWord(c.realName)].filter(Boolean));
+                return (firstId && cWords.has(firstId)) || (firstName && cWords.has(firstName));
+            });
+            if (candidates.length === 1) return candidates[0];
+            if (candidates.length > 1 && cityName) {
+                const nameTokens = new Set(tokenKeys(cityName));
+                const narrowed = candidates.filter(c =>
+                    [...tokenKeys(c.name), ...tokenKeys(c.realName), ...tokenKeys(c.id)].some(k => nameTokens.has(k))
+                );
+                if (narrowed.length === 1) return narrowed[0];
+            }
+        }
+        return null;
+    }
+
+    function companyMatchesCity(comp, cityObj) {
+        if (!comp || !cityObj) return false;
+        const cityVals = [cityObj.id, cityObj.name, cityObj.realName, cityObj.cityId, cityObj.city].filter(Boolean);
+        return cityVals.some(v => tokensMatch(comp.cityId, v) || tokensMatch(comp.city, v));
     }
 
     function buildIndex(citiesDoc, poisDoc) {
@@ -175,35 +272,86 @@
     function matchCargoDestination(index, job, origin) {
         if (!index || !job || !job.onJob || !job.destination) return null;
         const dst = job.destination;
-        const cityId = normalize(dst.cityId);
-        const cityName = normalize(dst.city);
-        const compId = normalize(dst.companyId);
-        const compName = normalize(dst.company);
+        const rawCityId = (dst.cityId || '').trim();
+        const rawCityName = (dst.city || '').trim();
+        const rawCompId = (dst.companyId || '').trim();
+        const rawCompName = (dst.company || '').trim();
 
-        const cityMatches = item => (cityId && normalize(item.cityId) === cityId) || (cityName && normalize(item.city) === cityName);
-        const compMatches = item => (compId && normalize(item.id) === compId) || (compName && normalize(item.name) === compName);
+        const compMatches = item => (rawCompId && tokensMatch(item.id, rawCompId)) || (rawCompName && tokensMatch(item.name, rawCompName));
+        const hasCityQuery = Boolean(rawCityId || rawCityName);
+        const hasCompQuery = Boolean(rawCompId || rawCompName);
 
-        // 1. Exact city + company match in generated POI data
-        if (compId || compName) {
-            const exact = index.companies.filter(c => cityMatches(c) && compMatches(c));
-            if (exact.length > 0) {
-                return { matchType: 'exact', target: exact[0], label: `${exact[0].name} (${exact[0].city})` };
+        if (hasCityQuery) {
+            const resolvedCity = resolveDestinationCity(index, rawCityId, rawCityName);
+            if (resolvedCity) {
+                if (hasCompQuery) {
+                    const inCity = index.companies.filter(c => companyMatchesCity(c, resolvedCity) && compMatches(c));
+                    if (inCity.length > 0) {
+                        if (origin && inCity.length > 1) {
+                            inCity.sort((a, b) => (distanceM(origin, a) || 0) - (distanceM(origin, b) || 0));
+                        }
+                        const picked = inCity[0];
+                        return {
+                            matchType: 'exact',
+                            target: picked,
+                            city: resolvedCity.name,
+                            company: picked.name,
+                            label: `${picked.name} (${resolvedCity.name})`
+                        };
+                    }
+                }
+                // Fallback strictly to destination city center — never mismatch to a same-named company in another city.
+                return {
+                    matchType: 'city',
+                    target: resolvedCity,
+                    city: resolvedCity.name,
+                    company: rawCompName || rawCompId || '',
+                    label: `${resolvedCity.name} (도시 중심)`
+                };
             }
-            // 2. Nearest matching company if city mismatch
-            const anyComp = index.companies.filter(compMatches);
-            if (anyComp.length > 0) {
-                if (origin) anyComp.sort((a, b) => (distanceM(origin, a) || 0) - (distanceM(origin, b) || 0));
-                return { matchType: 'company', target: anyComp[0], label: `${anyComp[0].name} (${anyComp[0].city || '위치 근사'})` };
+
+            // City query was given but not found in index.cities: only allow company entries whose city text directly matches.
+            if (hasCompQuery) {
+                const directCityMatch = index.companies.filter(c =>
+                    ((rawCityId && tokensMatch(c.cityId, rawCityId)) || (rawCityName && tokensMatch(c.city, rawCityName))) &&
+                    compMatches(c)
+                );
+                if (directCityMatch.length > 0) {
+                    if (origin && directCityMatch.length > 1) {
+                        directCityMatch.sort((a, b) => (distanceM(origin, a) || 0) - (distanceM(origin, b) || 0));
+                    }
+                    const picked = directCityMatch[0];
+                    return {
+                        matchType: 'exact',
+                        target: picked,
+                        city: picked.city || rawCityName || rawCityId,
+                        company: picked.name,
+                        label: `${picked.name} (${picked.city || rawCityName || rawCityId})`
+                    };
+                }
             }
+            return null;
         }
 
-        // 3. Fallback to destination city
-        const city = index.cities.find(c => (cityId && normalize(c.id) === cityId) || (cityName && normalize(c.name) === cityName));
-        if (city) {
-            return { matchType: 'city', target: city, label: `${city.name} (도시 중심)` };
+        // Only when no destination city is provided at all, allow company-only matching.
+        if (hasCompQuery) {
+            const anyComp = index.companies.filter(compMatches);
+            if (anyComp.length > 0) {
+                if (origin && anyComp.length > 1) {
+                    anyComp.sort((a, b) => (distanceM(origin, a) || 0) - (distanceM(origin, b) || 0));
+                }
+                const picked = anyComp[0];
+                return {
+                    matchType: 'company',
+                    target: picked,
+                    city: picked.city || '',
+                    company: picked.name,
+                    label: `${picked.name} (${picked.city || '위치 근사'})`
+                };
+            }
         }
         return null;
     }
 
-    return { CATEGORIES, createProjector, buildIndex, search, nearest, matchCargoDestination, distanceM, normalize };
+    return { CATEGORIES, createProjector, buildIndex, search, nearest, matchCargoDestination, distanceM, normalize, transliterateGerman, resolveDestinationCity };
 });
